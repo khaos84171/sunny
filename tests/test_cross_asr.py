@@ -174,6 +174,16 @@ def test_cross_check_fixes_the_text_before_alignment(cross_stub):
     assert any("交叉比對 = Qwen3-ASR＋Parakeet" in x for x in logs)
 
 
+def test_timing_report_includes_the_cross_check_stage(cross_stub):
+    _, logs, _ = cross_stub.run(use_align=True)
+    report = [x for x in logs if x.startswith("[耗時]")]
+    assert len(report) == 1
+    stages = [row.strip().split("：")[0] for row in report[0].split("\n")[1:]]
+    assert stages.index("Whisper 轉錄") < stages.index("交叉比對") < stages.index("對齊")
+    _, logs, _ = cross_stub.run(use_cross=False)                 # 沒勾就不會出現這一行
+    assert "交叉比對" not in [row.strip().split("：")[0] for x in logs if x.startswith("[耗時]") for row in x.split("\n")[1:]]
+
+
 def test_without_the_option_nothing_changes(cross_stub):
     out, _, prog = cross_stub.run(use_cross=False)
     assert out.name == "影片_large-v3_nosep.srt" and "天気" in out.read_text(encoding="utf-8") and not cross_stub.cross

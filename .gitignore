@@ -8,3 +8,8 @@ whisper_settings.json.tmp
 whisper_startup_error.txt
 whisper_app.lock
 whisper_app_*.lock
+
+# 輸出資料夾建不起來（例如這台電腦沒有 D 槽）時改用的備用位置（見 whisper_app/runtime.py 的 setup_dirs）。
+# 裡面有字幕檔，還有動輒數百 MB 的人聲音軌，不要進版控
+/text/
+/separated/

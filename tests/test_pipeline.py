@@ -175,6 +175,20 @@ def test_failed_alignment_still_writes_an_unaligned_file(stub, monkeypatch):
     assert Path(out).name == "影片_large-v3_nosep.srt" and any("失敗" in x and "對齊壞了" in x for x in logs)
 
 
+def test_rerunning_keeps_the_previous_output_as_a_backup(stub):
+    """同一支影片用相同設定重跑，輸出檔名一樣：手動改過的上一份不能被默默蓋掉。"""
+    out, _, _ = stub.run()
+    edited = "1\n00:00:00,000 --> 00:00:01,000\n我手動修過的字幕\n\n"
+    Path(out).write_text(edited, encoding="utf-8")
+    out2, logs, _ = stub.run()
+    backups = list(Path(out).parent.glob(Path(out).name + ".*.bak"))
+    assert out2 == out and len(backups) == 1 and backups[0].read_text(encoding="utf-8") == edited
+    assert "我手動修過的字幕" not in Path(out).read_text(encoding="utf-8")
+    assert any("已經存在" in x and backups[0].name in x for x in logs)
+    out3, logs3, _ = stub.run()                                  # 這次跟上一次的結果一樣：不再多一份備份
+    assert len(list(Path(out).parent.glob("*.bak"))) == 1 and not any("備份" in x for x in logs3)
+
+
 def test_leading_blank_subtitle_is_added_on_request(stub):
     stub.model.segments[0].start = 2.0                      # 第一句不是從影片開頭就開始
     out, _, _ = stub.run(add_blank=True)
@@ -182,6 +196,63 @@ def test_leading_blank_subtitle_is_added_on_request(stub):
     assert first == "1\n00:00:00,000 --> 00:00:02,000\n\u200b"
     out, _, _ = stub.run(add_blank=False)
     assert "\u200b" not in Path(out).read_text(encoding="utf-8")
+
+# ---------------- 各階段耗時 ----------------
+def timing_report(logs):
+    """日誌裡的 [耗時] 報表（一則訊息）：回傳 (標題行, [(階段名稱, 該行全文), ...])。"""
+    blocks = [x for x in logs if x.startswith("[耗時]")]
+    assert len(blocks) == 1, blocks
+    head, *rows = blocks[0].split("\n")
+    return head, [(row.strip().split("：")[0], row) for row in rows]
+
+
+def test_timing_report_lists_the_stages_that_ran_in_order(stub):
+    _, logs, _ = stub.run(use_sep=True, use_align=True)
+    head, rows = timing_report(logs)
+    assert head.startswith("[耗時] 影片.mp4：共 ") and "音訊 100 秒" in head
+    assert [name for name, _ in rows] == ["人聲分離", "載入 Whisper 模型", "解碼音訊與 VAD", "Whisper 轉錄", "對齊",
+                                           "拆分、合併與整理時間", "寫入檔案"]
+    assert all("秒（" in row and row.endswith("%）") for _, row in rows)
+    assert logs[-1].startswith("=== 完成")                      # 報表在「完成」之前，最後一行仍然是完成訊息
+
+
+def test_timing_report_skips_stages_that_were_not_selected(stub):
+    _, logs, _ = stub.run()
+    assert [name for name, _ in timing_report(logs)[1]] == ["載入 Whisper 模型", "解碼音訊與 VAD", "Whisper 轉錄",
+                                                             "拆分、合併與整理時間", "寫入檔案"]
+
+
+def test_timing_report_is_also_printed_to_the_log_file(stub, capsys):
+    _, logs, _ = stub.run()
+    assert [x for x in logs if x.startswith("[耗時]")][0] in capsys.readouterr().out
+
+
+def test_align_only_also_reports_timing(monkeypatch, tmp_path):
+    srt = tmp_path / "a.srt"
+    srt.write_text("1\n00:00:01,000 --> 00:00:03,000\nこんにちは\n", encoding="utf-8")
+    monkeypatch.setattr(pipeline, "run_alignment", fake_align)
+    logs = []
+    pipeline.align_existing_srt(str(srt), "/x/影片.mp4", logs.append, lambda p: None)
+    head, rows = timing_report(logs)
+    assert head.startswith("[耗時] a.srt：共 ") and "音訊 100 秒" in head
+    assert [name for name, _ in rows] == ["讀取字幕", "對齊（含解碼音訊）", "整理時間與檢查報告", "寫入檔案"]
+
+
+def test_cancelled_job_reports_no_timing(stub, monkeypatch):
+    class CancellingModel(FakeModel):
+        def transcribe(self, path, **kw):
+            def gen():
+                yield Seg(0, 10, "こんにちは")
+                JOBS.cancel()
+                yield Seg(10, 20, "もう一句")
+            return gen(), types.SimpleNamespace(duration=100.0, duration_after_vad=90.0)
+    monkeypatch.setattr(pipeline, "get_model", lambda log: CancellingModel())
+    JOBS.begin(JOBS.generation)
+    logs = []
+    with pytest.raises(JobCancelled):
+        pipeline.process_file("/x/影片.mp4", False, False, True, [], logs.append, lambda f: None, add_blank=False)
+    assert not any(x.startswith("[耗時]") for x in logs)
+
 
 # ---------------- 進度條 ----------------
 def test_progress_without_separation_is_unscaled(stub):

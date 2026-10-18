@@ -27,6 +27,11 @@ SEPARATION_PROGRESS_SHARE = 0.25  # 有勾人聲分離時，分離佔進度條�
 OUTPUT_DIR = r"D:\桌面\whisper\text"
 SEPARATION_WORK_DIR = r"D:\桌面\whisper\separated"
 
+# 輸出的 .srt 已經存在、而且內容不一樣時（同一個檔案用相同設定重跑，或你手動改過上一份），先把舊的備份成
+# 「檔名.srt.<舊檔最後修改時間>.bak」再寫新的，不會默默蓋掉你修過的字幕；內容完全一樣就不備份。
+# 備份不會自動刪除，不需要時自己清掉；想直接覆蓋就改成 False。
+BACKUP_EXISTING_OUTPUT = True
+
 # 拖放進來的影片／音訊只接受這些副檔名（拖資料夾進來時，只會挑出裡面符合的）；沒列到的格式可自己加進來
 MEDIA_EXTENSIONS = {
     ".mp4", ".mkv", ".mov", ".webm", ".avi", ".ts", ".mts", ".m2ts", ".flv", ".wmv", ".m4v",

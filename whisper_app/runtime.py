@@ -31,10 +31,11 @@ class _RotatingLog(io.TextIOBase):
     """
 
     def __init__(self, path, max_bytes: int, backups: int):
+        self._lock = threading.Lock()
+        self._file = None   # 先設好：_open() 失敗時，建到一半的物件被回收還是會呼叫 close()
         self._path = Path(path)
         self._max_bytes = max_bytes
         self._backups = backups
-        self._lock = threading.Lock()
         self._size = 0
         self._file = self._open()
         if self._size >= self._max_bytes:  # 上次留下來的已經太大
@@ -79,12 +80,13 @@ class _RotatingLog(io.TextIOBase):
 
     def flush(self) -> None:
         with self._lock:
-            if not self._file.closed:  # close() 之後 IOBase 還會再呼叫一次 flush
+            if self._file is not None and not self._file.closed:  # close() 之後 IOBase 還會再呼叫一次 flush
                 self._file.flush()
 
     def close(self) -> None:
         with self._lock:
-            self._file.close()
+            if self._file is not None:   # 開檔失敗的半成品沒有檔案可關
+                self._file.close()
         super().close()
 
 

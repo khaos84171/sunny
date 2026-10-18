@@ -15,6 +15,7 @@ from .models import Word
 from .separation import separate_vocals
 from .splitter import _ensure_min_display, merge_fragments, split_boundary_mode, split_segment
 from .srt_io import add_leading_blank, format_timestamp, is_blank_text, parse_srt, write_srt
+from .stage_timer import StageTimer
 from .timing import apply_alignment, extend_end_to_next, finalize_aligned_timing, report_alignment
 from .transcribe import build_hotwords, get_model, looks_like_hallucination
 
@@ -24,6 +25,7 @@ def align_existing_srt(srt_path: str, media_path: str,
     """只對齊：讀取現有 SRT 的文字與大略時間，用影片音訊重新校正時間戳，不跑 Whisper，也不做人聲分離。"""
     srt_path = Path(srt_path)
     media_path = Path(media_path)
+    timer = StageTimer()
 
     log_func(f"\n=== 只對齊時間戳：{srt_path.name} ===")
     log_func(f"對應影片／音訊：{media_path}")
@@ -36,12 +38,14 @@ def align_existing_srt(srt_path: str, media_path: str,
         raise ValueError("SRT 裡沒有讀到任何字幕（格式可能不正確）")
     log_func(f"讀到 {len(segments)} 條字幕"
              + (f"（另有 {n_blank} 條空白字幕，已略過）" if n_blank else ""))
+    timer.lap("讀取字幕")
 
     # 只對齊不做人聲分離：直接用影片／音訊本身（不管視窗上有沒有勾「先用 Demucs 分離人聲」）
     JOBS.check()
 
     # detect_offset：剪輯軟體匯出的字幕常從 01:00:00 開始，整個差一小時；偵測到就先扣掉再對齊，輸出維持原本的時間軸
     result = run_alignment(str(media_path), segments, log_func, progress_func, detect_offset=True)
+    timer.lap("對齊（含解碼音訊）")
     apply_alignment(segments, result, log_func)
     # 輸出用另一份，檢查報告才看得到後處理（提早出現、防重疊）之前的對齊時間
     subs = [{"start": seg["start"], "end": seg["end"], "text": seg["text"],
@@ -51,12 +55,15 @@ def align_existing_srt(srt_path: str, media_path: str,
     if add_blank:
         add_leading_blank(subs, log_func, origin=result["offset"])
     report_alignment(segments, subs, log_func)
+    timer.lap("整理時間與檢查報告")
 
     JOBS.check()
     align_tag = "_align" if config.ALIGN_REFINE else "_align_ctc"  # 關掉聲音微調的版本不會蓋掉微調版，方便比較
     output_path = os.path.join(runtime.output_dir, f"{srt_path.stem}{align_tag}.srt")
-    write_srt(output_path, subs)
+    write_srt(output_path, subs, log_func)
+    timer.lap("寫入檔案")
     progress_func(1.0)
+    timer.report(log_func, srt_path.name, audio_sec=result["duration"] - result["offset"])
     log_func(f"=== 完成，對齊後字幕已儲存：{output_path} ===\n")
     return output_path
 
@@ -67,6 +74,7 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
     """處理單一檔案：（可選）人聲分離 -> 轉錄 ->（可選）交叉比對 ->（可選）時間戳對齊 -> 輸出 SRT，回傳輸出檔案路徑。"""
     input_path = Path(file_path)
     base = input_path.stem  # 用原始檔名作為輸出檔名的基礎，取代固定的 "abc"
+    timer = StageTimer()    # 每個階段花了幾秒，最後在日誌印一份總表
 
     sep_tag = "sep" if use_sep else "nosep"
 
@@ -88,12 +96,14 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
         )
         progress_func = lambda frac: overall_progress(
             config.SEPARATION_PROGRESS_SHARE + (1 - config.SEPARATION_PROGRESS_SHARE) * frac)
+        timer.lap("人聲分離")
     else:
         transcribe_input = str(input_path)
     JOBS.check()
 
     # 載入模型、解碼音訊、轉錄每一段都是停不下來的呼叫：用可中斷的方式等，按取消才能馬上反應
     model = JOBS.run_interruptibly(get_model, log_func)
+    timer.lap("載入 Whisper 模型")
 
     # hotwords 由前端勾選傳入；每部影片出場的人不同，只放這次用得到的詞
     hotwords = build_hotwords(hotword_list)
@@ -106,6 +116,7 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
         word_timestamps=use_split,  # 拆分需要每個詞的時間
         hotwords=hotwords or None,
     )
+    timer.lap("解碼音訊與 VAD")   # model.transcribe() 在回傳前就解碼完整段音訊、跑完 VAD；真正的解碼在下面的迴圈裡
 
     log_func(f"轉錄來源: {transcribe_input}")
     log_func(f"音訊總長度: {info.duration:.2f} 秒")
@@ -131,6 +142,7 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
         raw.append({"start": segment.start, "end": segment.end, "text": text, "words": words})
         log_func(f"[{format_timestamp(segment.start)} --> {format_timestamp(segment.end)}] {text}")
         progress_func(min(segment.end / total, 1.0) * transcribe_weight)
+    timer.lap("Whisper 轉錄")
 
     # 交叉比對：另外兩個模型再聽一次，多數決修正 Whisper 聽錯的字（要在對齊之前做，對齊才會用修正後的文字）
     cross_used = False
@@ -152,6 +164,7 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
                              f"（至少要 {config.CROSS_MIN_VOTES} 個模型寫法一致才改）")
                 apply_crosscheck(raw, hyps, {n: backend_label(n) for n in used}, log_func, protect=hotword_list)
                 cross_used = len(used) >= config.CROSS_MIN_VOTES
+        timer.lap("交叉比對")
         JOBS.check()
 
     # 先對齊 Whisper 原本的整段（文字長對得穩），順便拿到每個詞的精確時間
@@ -170,6 +183,7 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
             log_func(f"!!! [對齊] 失敗：{e}（這次先輸出未對齊的字幕）")
         if align_result is not None:
             apply_alignment(raw, align_result, log_func)
+        timer.lap("對齊")
 
     # 再拆：有對齊的片段用 wav2vec2 的詞時間判斷停頓，沒對齊的用 Whisper 的詞時間
     subs = []
@@ -202,6 +216,7 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
         add_leading_blank(subs, log_func)
     if align_result is not None:
         report_alignment(raw, subs, log_func)  # 插完空白字幕再列，編號才跟 SRT 一致
+    timer.lap("拆分、合併與整理時間")
 
     align_tag = ("_align" if config.ALIGN_REFINE else "_align_ctc") if align_result is not None else ""
     JOBS.check()
@@ -209,8 +224,10 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
     cross_tag = "_cross" if cross_used else ""    # 有交叉比對修正的版本也不會蓋掉只用 Whisper 的
     output_filename = f"{base}_{config.WHISPER_MODEL}_{sep_tag}{cross_tag}{align_tag}{split_tag}.srt"
     output_path = os.path.join(runtime.output_dir, output_filename)
-    write_srt(output_path, subs)
+    write_srt(output_path, subs, log_func)
+    timer.lap("寫入檔案")
 
     progress_func(1.0)
+    timer.report(log_func, input_path.name, audio_sec=info.duration)
     log_func(f"=== 完成，字幕已儲存：{output_path} ===\n")
     return output_path

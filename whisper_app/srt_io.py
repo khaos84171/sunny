@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import time
 from pathlib import Path
 
 from . import config
@@ -82,10 +85,40 @@ def add_leading_blank(subs: list[dict], log_func, origin: float = 0.0) -> None:
     log_func(f"已在最前面插入空白字幕（{format_timestamp(origin)} --> {format_timestamp(first_start)}）")
 
 
-def write_srt(path, segments: list[dict]):
-    with open(path, "w", encoding="utf-8") as f:
-        for idx, seg in enumerate(segments, start=1):
-            f.write(
-                f"{idx}\n{format_timestamp(seg['start'])} --> {format_timestamp(seg['end'])}\n"
-                f"{seg['text']}\n\n"
-            )
+def _backup_path(path: Path) -> Path:
+    """舊檔的備份位置：<檔名>.<舊檔最後修改時間>.bak；同一秒已經有了就加 -2、-3…，每一份舊的都留得下來。"""
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(path.stat().st_mtime))
+    backup = path.with_name(f"{path.name}.{stamp}.bak")
+    n = 1
+    while backup.exists():
+        n += 1
+        backup = path.with_name(f"{path.name}.{stamp}-{n}.bak")
+    return backup
+
+
+def write_srt(path, segments: list[dict], log_func=None):
+    """
+    寫出 SRT。先寫到暫存檔，寫完才換成正式檔名：中途出錯或當掉不會留下寫到一半的字幕，原本的檔案也不會被弄壞。
+    目標檔已經存在而且內容不一樣時，先備份舊的（config.BACKUP_EXISTING_OUTPUT），再換成新的。
+    """
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            for idx, seg in enumerate(segments, start=1):
+                f.write(
+                    f"{idx}\n{format_timestamp(seg['start'])} --> {format_timestamp(seg['end'])}\n"
+                    f"{seg['text']}\n\n"
+                )
+        if config.BACKUP_EXISTING_OUTPUT and path.is_file() and path.read_bytes() != tmp.read_bytes():
+            backup = _backup_path(path)
+            shutil.copy2(path, backup)   # 用複製：備份好之前，正式檔名一直是完整的檔案
+            if log_func:
+                log_func(f"注意：{path.name} 已經存在，舊的先備份成 {backup.name}")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass   # 清不掉暫存檔不要蓋掉真正的錯誤
+        raise

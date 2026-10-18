@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
@@ -48,7 +49,9 @@ def run_alignment(audio_path: str, segments: list[dict], log_func, progress_func
         raise FileNotFoundError(f"找不到 {config.ALIGN_WORKER.name}，請把它放在 {config.BASE_DIR}")
 
     log_func(f"[對齊] 讀取音訊：{audio_path}")
+    t0 = time.perf_counter()
     audio = JOBS.run_interruptibly(decode_audio, audio_path, sampling_rate=config.SAMPLE_RATE)  # 長影片要解碼好幾秒
+    decode_sec = time.perf_counter() - t0
     duration = len(audio) / config.SAMPLE_RATE
 
     offset = detect_timeline_offset(segments, duration) if detect_offset else 0.0
@@ -66,8 +69,10 @@ def run_alignment(audio_path: str, segments: list[dict], log_func, progress_func
         job_json = tmp / "job.json"
         result_json = tmp / "result.json"
 
+        t0 = time.perf_counter()
         np.save(audio_npy, audio.astype(np.float32, copy=False))
         del audio
+        log_func(f"[對齊] 音訊準備：解碼 {decode_sec:.1f} 秒＋寫暫存檔 {time.perf_counter() - t0:.1f} 秒")
         job_json.write_text(json.dumps({
             "audio_npy": str(audio_npy),
             "segments": [

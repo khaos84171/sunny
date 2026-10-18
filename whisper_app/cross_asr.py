@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
@@ -64,15 +65,19 @@ def run_cross_asr(audio_path: str, segments: list[dict], hotwords: list[str],
     if not names or not segments:
         return hyps, []
 
+    t0 = time.perf_counter()
     audio = JOBS.run_interruptibly(decode_audio, audio_path, sampling_rate=config.SAMPLE_RATE)  # 長影片要解碼好幾秒
+    decode_sec = time.perf_counter() - t0
     duration = len(audio) / config.SAMPLE_RATE
     spans = clip_spans(segments, duration)
     used = []
     with tempfile.TemporaryDirectory(prefix="whisper_cross_") as tmp:
         tmp = Path(tmp)
         audio_npy = tmp / "audio.npy"
+        t0 = time.perf_counter()
         np.save(audio_npy, audio.astype(np.float32, copy=False))
         del audio
+        log_func(f"[交叉比對] 音訊準備：解碼 {decode_sec:.1f} 秒＋寫暫存檔 {time.perf_counter() - t0:.1f} 秒")
         for k, name in enumerate(names):
             cfg = config.CROSS_BACKENDS[name]
             label = backend_label(name)

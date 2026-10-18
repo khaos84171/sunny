@@ -1,7 +1,10 @@
 """啟動流程：log 檔輪替、log 導向、輸出資料夾與備用位置、啟動失敗的訊息框。"""
 import builtins
+import gc
 import logging
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -10,6 +13,7 @@ import types
 
 import pytest
 
+from helpers import ROOT
 from whisper_app import config, runtime
 
 
@@ -98,6 +102,16 @@ def test_close_then_flush_does_not_raise(tmp_path):
     log.flush()
 
 
+def test_a_log_that_failed_to_open_does_not_error_when_it_is_collected(tmp_path, monkeypatch):
+    """開檔失敗（資料夾不存在）時，建到一半的物件被回收會呼叫 close()；還沒有檔案也不能因此出錯。"""
+    problems = []
+    monkeypatch.setattr(sys, "unraisablehook", problems.append)          # __del__ 裡的例外只會走這裡，不會讓測試失敗
+    with pytest.raises(OSError):
+        runtime._RotatingLog(tmp_path / "不存在的資料夾" / "x.log", 1000, 1)
+    gc.collect()
+    assert problems == []
+
+
 # ---------------- setup_logging ----------------
 @pytest.fixture
 def stdio(monkeypatch, tmp_path):
@@ -177,6 +191,15 @@ def test_error_when_nothing_can_be_created(home):
     (home / "home" / "whisper_subtitles").write_text("x")
     with pytest.raises(OSError, match="建立失敗"):
         runtime._ensure_dir(str(blocker / "x"), "text", "輸出")
+
+
+def test_fallback_folders_next_to_the_script_are_ignored_by_git():
+    """偏好的資料夾建不起來時改用腳本旁邊的 text／separated（裡面有動輒數百 MB 的人聲音軌）：.gitignore 要擋住，免得被一起提交。"""
+    git = shutil.which("git")
+    if not git or not (ROOT / ".git").exists():
+        pytest.skip("不在 git 專案裡（例如下載的壓縮檔）")
+    for name in ("text", "separated"):
+        assert subprocess.run([git, "check-ignore", "-q", f"{name}/x"], cwd=ROOT).returncode == 0, name
 
 
 def test_setup_dirs_sets_the_resolved_folders(home, monkeypatch):
