@@ -24,4 +24,8 @@ class Qwen3ASRModel:
 
     def transcribe(self, audio, context="", language=None, return_time_stamps=False):
         log(f"qwen transcribe n={len(audio)} context={context!r} language={language!r}")
+        # FAKE_ASR_OOM_OVER=N：一次超過 N 段就顯存不足；FAKE_ASR_OOM_OVER=0：每次都顯存不足（像真的 4 GB 顯示卡那樣）
+        limit = os.environ.get("FAKE_ASR_OOM_OVER")
+        if limit is not None and len(audio) > int(limit):
+            raise RuntimeError("CUDA error: out of memory")
         return [SimpleNamespace(language="Japanese", text=answer("qwen", wav)) for wav, sr in audio]

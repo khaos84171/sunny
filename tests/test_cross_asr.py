@@ -132,6 +132,45 @@ def test_a_stuck_load_dumps_where_every_thread_is(workers, monkeypatch, capsys):
     assert "most recent call first" in out and "from_pretrained" in out
 
 
+def test_out_of_memory_halves_the_batch_and_still_returns_every_clip(workers, monkeypatch):
+    monkeypatch.setenv("FAKE_ASR_OOM_OVER", "1")                               # 一次只放得下一段
+    monkeypatch.setattr(config, "CROSS_MODELS", ["qwen3"])
+    hyps, used, logs, _ = workers.run()
+    assert used == ["qwen3"] and [h["qwen3"] for h in hyps] == ["今日は電気", "こんにちは", ""]
+    assert any("顯存不足，改成一次辨識 4 條再試" in x for x in logs) and any("一次辨識 1 條" in x for x in logs)
+
+
+def test_hopeless_out_of_memory_keeps_the_other_models_results(workers, monkeypatch):
+    """Qwen3-ASR 一直顯存不足：它的結果作廢（或只剩一部分），但 Parakeet 的結果照樣拿去投票，暫存資料夾也清掉。"""
+    import glob
+    import tempfile
+    monkeypatch.setenv("FAKE_ASR_OOM_OVER", "0")
+    before = set(glob.glob(os.path.join(tempfile.gettempdir(), "whisper_cross_*")))
+    hyps, used, logs, _ = workers.run()
+    assert used == ["qwen3", "parakeet"]                                         # 程序有好好回報，只是結果是空的
+    assert [h["qwen3"] for h in hyps] == [None, None, None] and hyps[0]["parakeet"] == "今日は電気。"
+    assert any("顯存一直不夠" in x for x in logs) and any("3 條沒有辨識到" in x for x in logs)
+    assert any("GPU 狀態可能不正常，程序先結束" in x for x in logs)
+    assert set(glob.glob(os.path.join(tempfile.gettempdir(), "whisper_cross_*"))) == before
+
+
+def test_low_vram_mode_sends_the_small_batch_size(workers, monkeypatch):
+    monkeypatch.setenv("FAKE_CUDA", "1")
+    monkeypatch.setattr(config, "LOW_VRAM_MODE", True)
+    monkeypatch.setattr(config, "CROSS_MODELS", ["qwen3"])
+    workers.run()
+    sizes = [int(x.split("n=")[1].split()[0]) for x in workers.model_log().splitlines() if x.startswith("qwen transcribe")]
+    assert max(sizes) == 2                                                     # low_vram_batch_size
+
+
+def test_a_failed_worker_is_waited_for_before_moving_on(workers, monkeypatch):
+    monkeypatch.setenv("FAKE_ASR_MISSING", "qwen")
+    monkeypatch.setattr(config, "CROSS_MODELS", ["qwen3"])
+    _, used, _, _ = workers.run()
+    proc = cross_asr.SERVERS["qwen3"]._proc
+    assert used == [] and (proc is None or proc.poll() is not None)            # 已經真的結束（放掉顯存與檔案）
+
+
 def test_a_missing_model_does_not_stop_the_others(workers, monkeypatch):
     monkeypatch.setenv("FAKE_ASR_MISSING", "parakeet")
     hyps, used, logs, _ = workers.run()

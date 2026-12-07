@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -121,8 +122,8 @@ def run_cross_asr(audio_path: str, segments: list[dict], hotwords: list[str],
     duration = len(audio) / config.SAMPLE_RATE
     spans = clip_spans(segments, duration)
     used = []
-    with tempfile.TemporaryDirectory(prefix="whisper_cross_") as tmp:
-        tmp = Path(tmp)
+    tmp = Path(tempfile.mkdtemp(prefix="whisper_cross_"))
+    try:
         audio_npy = tmp / "audio.npy"
         t0 = time.perf_counter()
         np.save(audio_npy, audio.astype(np.float32, copy=False))
@@ -132,7 +133,9 @@ def run_cross_asr(audio_path: str, segments: list[dict], hotwords: list[str],
             cfg = config.CROSS_BACKENDS[name]
             label = backend_label(name)
             job_json, result_json = tmp / f"job_{name}.json", tmp / f"result_{name}.json"
-            options = {"batch_size": cfg.get("batch_size", 8)}
+            # 省顯存模式：一次少辨識幾條（長片段一批 8 條，Qwen3-ASR 光算機率就要將近 1 GB 顯存）
+            batch = cfg.get("low_vram_batch_size") if low_vram() and cfg.get("low_vram_batch_size") else cfg.get("batch_size", 8)
+            options = {"batch_size": batch}
             if cfg.get("language"):
                 options["language"] = cfg["language"]
             if cfg.get("use_hotwords") and hotwords:
@@ -161,6 +164,21 @@ def run_cross_asr(audio_path: str, segments: list[dict], hotwords: list[str],
                 continue
             for h, text in zip(hyps, texts):
                 h[name] = text
+            missing = sum(1 for t in texts if t is None)
+            if missing:
+                log_func(f"[交叉比對] {label} 有 {missing} 條沒有辨識到（顯存不足），那幾條這次不比對")
             used.append(name)
             progress_func((k + 1) / len(names))
+    finally:
+        _remove_tree(tmp)
     return hyps, used
+
+
+def _remove_tree(path: Path) -> None:
+    """刪掉暫存資料夾。剛結束的程序可能還開著裡面的檔案（Windows 上就刪不掉）：等一下再試；真的刪不掉就留著，不影響結果。"""
+    for _ in range(10):
+        shutil.rmtree(path, ignore_errors=True)
+        if not path.exists():
+            return
+        time.sleep(0.5)
+    print(f"[交叉比對] 暫存資料夾刪不掉，先留著：{path}")

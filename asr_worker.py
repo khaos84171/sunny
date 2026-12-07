@@ -36,6 +36,7 @@ import re
 import subprocess
 import sys
 import faulthandler
+import gc
 import threading
 import time
 import traceback
@@ -108,6 +109,7 @@ class _Backend:
 
     label = ""
     parkable = True   # 做完一個工作可以把模型搬到 CPU
+    broken = False    # 顯存不足一直救不回來：這個工作做完就結束程序，下次重新載入（GPU 狀態可能已經不正常）
 
     def __init__(self, model_name: str, device: str):
         self.requested = (type(self).__name__, model_name, device)
@@ -153,6 +155,13 @@ class _Backend:
             module.to("cpu")
         torch.cuda.empty_cache()
         self._parked = True
+
+    def free_memory(self) -> None:
+        """顯存不足之後：把能放掉的暫存都放掉，再試一次。"""
+        gc.collect()
+        if self.device.startswith("cuda"):
+            import torch
+            torch.cuda.empty_cache()
 
     def unpark(self) -> None:
         if self._parked:
@@ -281,28 +290,66 @@ def cut_clips(audio: np.ndarray, sr: int, spans: list) -> list:
     return clips
 
 
+def is_out_of_memory(exc: BaseException) -> bool:
+    return "out of memory" in str(exc).lower() or type(exc).__name__ == "OutOfMemoryError"
+
+
+MAX_OOM_IN_A_ROW = 3   # 已經一次只辨識一條了，還連續這麼多條顯存不足，就放棄剩下的
+
+
 def asr_job(backend: _Backend, job: dict) -> dict:
+    """
+    辨識每一段聲音，回傳 {"texts": [...]}。
+    ・由短到長分批辨識（同一批的長度差不多，補白比較少，省顯存也比較快），結果照原本的順序傳回
+    ・顯存不足時放掉暫存、每批減半再試；一次一條還是不夠就略過那一條（結果是 null，那條不參與投票）。
+      連續好幾次都不夠就停下來，已經辨識好的照樣傳回，剩下的都是 null（只有一部分字幕能投票，總比全部作廢好）
+    """
     sr = int(job.get("sample_rate", 16000))
-    audio = np.load(local_path(job["audio_npy"]), mmap_mode="r")
+    # 整個讀進來，不用 mmap：Windows 上檔案開著，主程式之後就刪不掉暫存資料夾
+    audio = np.load(local_path(job["audio_npy"]))
     opts = job.get("options") or {}
     clips = cut_clips(audio, sr, job["clips"])
-    batch = max(1, int(opts.get("batch_size") or 8))
-    texts: list = []
+    del audio
+    size = max(1, int(opts.get("batch_size") or 8))
     total = len(clips)
+    texts: list = [None] * total
+    order = sorted(range(total), key=lambda i: len(clips[i]))
     emit("PROGRESS", f"0 {total}")
     emit("LOG", f"開始辨識 {total} 條字幕的聲音…")
     t0 = last_status = time.time()
-    for i in range(0, total, batch):
-        chunk = clips[i:i + batch]
-        out = backend.transcribe(chunk, sr, opts)
-        if len(out) != len(chunk):
-            raise RuntimeError(f"辨識結果數量不符（送出 {len(chunk)} 段，收到 {len(out)} 段）")
-        texts.extend((t or "").strip() for t in out)
-        emit("PROGRESS", f"{len(texts)} {total}")
+    pos, oom_in_a_row, latest = 0, 0, ""
+    while pos < total:
+        idx = order[pos:pos + size]
+        try:
+            out = backend.transcribe([clips[i] for i in idx], sr, opts)
+        except Exception as e:
+            if not is_out_of_memory(e):
+                raise
+            backend.free_memory()
+            if size > 1:   # 先減半再試（減半不算失敗）
+                size = max(1, size // 2)
+                emit("LOG", f"顯存不足，改成一次辨識 {size} 條再試")
+                continue
+            oom_in_a_row += 1   # 一次一條還是不夠
+            if oom_in_a_row >= MAX_OOM_IN_A_ROW:
+                backend.broken = True
+                emit("LOG", f"顯存一直不夠，停在 {pos}/{total} 條；已經辨識好的照樣拿去投票，剩下的這次不比對")
+                break
+            emit("LOG", f"第 {idx[0] + 1} 條（{len(clips[idx[0]]) / sr:.1f} 秒）顯存不足，略過這一條")
+            pos += 1
+            continue
+        oom_in_a_row = 0
+        if len(out) != len(idx):
+            raise RuntimeError(f"辨識結果數量不符（送出 {len(idx)} 段，收到 {len(out)} 段）")
+        for i, t in zip(idx, out):
+            texts[i] = (t or "").strip()
+        latest = texts[idx[-1]]
+        pos += len(idx)
+        emit("PROGRESS", f"{pos} {total}")
         now = time.time()
-        if len(texts) == total or now - last_status >= STATUS_EVERY_SEC:
+        if pos == total or now - last_status >= STATUS_EVERY_SEC:
             last_status = now
-            emit("LOG", status_line(len(texts), total, now - t0, texts[-1]))
+            emit("LOG", status_line(pos, total, now - t0, latest))
     return {"texts": texts}
 
 
@@ -413,6 +460,10 @@ def serve(idle_sec: float) -> None:
             emit("END", 1)
             sys.exit(1)  # 出錯之後模型狀態不可信（例如顯存不足），結束讓主程式下次重開
         busy.clear()
+        if backend is not None and backend.broken:
+            emit("LOG", f"{backend.label} 的 GPU 狀態可能不正常，程序先結束（下次會重新載入）")
+            emit("END", 0)
+            return
         emit("END", 0)
         if idle_sec <= 0:
             return

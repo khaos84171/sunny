@@ -120,7 +120,8 @@ def test_worker_error_raises_runtimeerror_and_next_file_recovers(server, monkeyp
     with pytest.raises(RuntimeError, match="對齊程序失敗（代碼 1）") as e:
         server.run()
     assert "ValueError" in str(e.value)
-    assert wait_dead(aligner.ALIGN_SERVER._proc.pid, 3)              # 出錯的 worker 自己結束，不留下狀態不明的程序
+    proc = aligner.ALIGN_SERVER._proc
+    assert proc is None or wait_dead(proc.pid, 3)                     # 出錯的 worker 已經結束（等它真的結束才往下走），不留下狀態不明的程序
     monkeypatch.setattr(config, "ALIGN_PAD_SEC", 0.4)
     result, logs, _ = server.run()
     assert len(result["spans"]) == 3 and any("啟動對齊程序" in x for x in logs)

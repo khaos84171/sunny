@@ -500,7 +500,7 @@ def align_job(aligner: Aligner, job: dict) -> dict:
     max_inner_gap = float(p["max_inner_gap"])  # 同一句相鄰兩字最多空幾秒，超過視為被拉長
     vocab, blank_id, delim_id, star_id = aligner.vocab, aligner.blank_id, aligner.delim_id, aligner.star_id
 
-    audio = np.load(job["audio_npy"], mmap_mode="r")
+    audio = np.load(job["audio_npy"])   # 整個讀進來，不用 mmap：Windows 上檔案開著，主程式之後就刪不掉暫存資料夾
     duration = len(audio) / sr
     n = len(segments)
 

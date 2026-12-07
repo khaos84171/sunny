@@ -197,6 +197,7 @@ CROSS_BACKENDS = {
         label="Qwen3-ASR",
         model="Qwen/Qwen3-ASR-1.7B",
         low_vram_model="Qwen/Qwen3-ASR-0.6B",   # 省顯存模式（LOW_VRAM_MODE）時改用這個
+        low_vram_batch_size=2,             # 省顯存模式時一次辨識幾條（顯存還是不夠時會自動再減半）
         python="",                         # 空字串 = 用跑這個程式的同一個 Python；裝在別的虛擬環境時填那個 python.exe 的完整路徑
         language="Japanese",
         use_hotwords=True,                 # 把勾選的 hotwords 當成提示（context）給 Qwen3-ASR，人名比較不會聽錯

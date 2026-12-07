@@ -107,4 +107,12 @@ class WorkerServer:
                     self._drop(proc)
                     continue  # 還沒開始做就結束了（剛好閒置逾時）：重開一個再試一次
                 code = proc.wait() or 1
+            if code != 0:
+                # 出錯的程序會自己結束：等它真的結束（放掉顯存、關掉檔案）再往下走，
+                # 不然下一個步驟（例如對齊）開始時顯存還被它佔著，也刪不掉它開著的暫存檔
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    pass
+                self._drop(proc)
             return code, tail
