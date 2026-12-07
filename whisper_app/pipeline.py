@@ -8,8 +8,8 @@ from pathlib import Path
 
 from . import config, runtime
 from .aligner import run_alignment
-from .cross_asr import backend_label, run_cross_asr
-from .crosscheck import apply_crosscheck, checklist_path, write_checklist
+from .cross_asr import backend_label, find_gaps, run_cross_asr
+from .crosscheck import apply_crosscheck, checklist_path, missed_speech, write_checklist
 from .jobs import JOBS, JobCancelled
 from .models import Word
 from .separation import separate_vocals
@@ -168,11 +168,17 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
     cross_used = False
     cross_items = None   # 交叉比對有跑完時：要寫進檢查清單的項目
     if use_cross and raw:
+        # 補聽空白：Whisper 沒有字幕的地方也讓其他模型聽一次（邊彈琴邊說話、小聲的對話常被漏掉）
+        gaps = find_gaps(raw, info.duration) if config.CROSS_GAP_SCAN else []
+        if gaps:
+            log_func(f"[交叉比對] 另外補聽 {len(gaps)} 段沒有字幕的空白（共 {sum(e - s for s, e in gaps):.0f} 秒）")
         try:
             hyps, used = run_cross_asr(
                 transcribe_input, raw, hotword_list, log_func,
                 lambda frac: progress_func(transcribe_weight + cross_weight * frac),
+                gaps=gaps,
             )
+            hyps, gap_hyps = hyps[:len(raw)], hyps[len(raw):]
         except JobCancelled:
             raise
         except Exception as e:
@@ -181,10 +187,19 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
         else:
             if used:
                 if len(used) < config.CROSS_MIN_VOTES:
-                    log_func(f"[交叉比對] 只有 {len(used)} 個模型可以用，這次只列出差異、不自動修正"
-                             f"（至少要 {config.CROSS_MIN_VOTES} 個模型寫法一致才改）")
-                cross_items = apply_crosscheck(raw, hyps, {n: backend_label(n) for n in used}, log_func,
-                                               protect=hotword_list)["items"]
+                    log_func(f"[交叉比對] 只有 {len(used)} 個模型可以用，這次只列出差異、不提出修改"
+                             f"（至少要 {config.CROSS_MIN_VOTES} 個模型寫法一致）")
+                labels = {n: backend_label(n) for n in used}
+                cross_items = apply_crosscheck(raw, hyps, labels, log_func, protect=hotword_list)["items"]
+                missed = missed_speech(gaps, gap_hyps, labels)
+                cross_items += missed
+                if gaps:
+                    log_func(f"[交叉比對] 空白裡可能漏掉的話：{len(missed)} 段" + ("（列在檢查清單）" if missed else ""))
+                    for item in missed[:10]:
+                        heard = "／".join(f"{k}：{v}" for k, v in item["others"].items())
+                        log_func(f"    [{format_timestamp(item['span'][0])}] {heard}")
+                    if len(missed) > 10:
+                        log_func(f"    …還有 {len(missed) - 10} 段，請看檢查清單")
                 cross_used = len(used) >= config.CROSS_MIN_VOTES
         timer.lap("交叉比對")
         JOBS.check()

@@ -215,18 +215,22 @@ class W:
 
 @pytest.fixture
 def cross_stub(monkeypatch):
-    calls = types.SimpleNamespace(aligned=[], cross=[])
+    calls = types.SimpleNamespace(aligned=[], cross=[], gaps=[])
+    calls.gap_answer = lambda gaps, used: [{n: "" for n in used} for _ in gaps]   # 預設：空白裡什麼都沒聽到
+    monkeypatch.setattr(config, "CROSS_AUTO_FIX", True)   # 這一組測的是「直接修改」；只建議的模式另外測
     segments = [Seg(0, 2, "今日は天気", [W(0, 1, "今日は"), W(1, 2, "天気")]), Seg(3, 5, "こんにちは", [W(3, 5, "こんにちは")])]
 
     class Model:
         def transcribe(self, path, **kw):
             return iter(segments), types.SimpleNamespace(duration=10.0, duration_after_vad=9.0)
 
-    def fake_cross(audio, segs, hotwords, log, progress):
+    def fake_cross(audio, segs, hotwords, log, progress, gaps=()):
         calls.cross.append((audio, [s["text"] for s in segs], hotwords))
+        calls.gaps = list(gaps)
         progress(0.5)
         progress(1.0)
-        return calls.answer(segs)
+        hyps, used = calls.answer(segs)
+        return hyps + calls.gap_answer(gaps, used), used
 
     def fake_align(audio, segs, log, progress):
         calls.aligned.append([(s["text"], [w.word for w in s["words"]] if s.get("words") else None) for s in segs])
@@ -303,4 +307,36 @@ def test_pipeline_writes_the_checklist_next_to_the_srt(cross_stub):
     out2, logs, _ = cross_stub.run(use_align=True)
     assert out2.name == "影片_large-v3_nosep_cross_align.srt" and not check.exists()   # 沒有要檢查的：舊清單刪掉
     assert any("沒有需要檢查的地方" in x for x in logs)
+
+
+# ---------------- 補聽空白 ----------------
+def test_gaps_are_found_between_and_after_subtitles(monkeypatch):
+    monkeypatch.setattr(config, "CROSS_GAP_MIN_SEC", 1.5)
+    monkeypatch.setattr(config, "CROSS_GAP_CHUNK_SEC", 20.0)
+    segs = [{"start": 1.0, "end": 3.0}, {"start": 3.5, "end": 5.0}, {"start": 50.0, "end": 52.0}]
+    # 開頭 1 秒、中間 0.5 秒、結尾 1 秒太短；中間 44.8 秒（前後各留 0.1 秒）切成 3 段，每段不超過 20 秒
+    assert cross_asr.find_gaps(segs, 53.0) == [[5.1, 20.033], [20.033, 34.967], [34.967, 49.9]]
+
+
+def test_worker_also_listens_to_the_gaps(workers):
+    script = json.loads(Path(os.environ["FAKE_ASR_SCRIPT"]).read_text(encoding="utf-8"))
+    script["qwen"]["3"] = script["parakeet"]["3"] = "そこ難しいですよね"
+    Path(os.environ["FAKE_ASR_SCRIPT"]).write_text(json.dumps(script, ensure_ascii=False), encoding="utf-8")
+    gaps = [[6.1, 9.9]]                                                          # 第 3 段的聲音沒有字幕
+    logs, prog = [], []
+    hyps, used = cross_asr.run_cross_asr("/x/a.wav", SEGMENTS[:2], [], logs.append, prog.append, gaps=gaps)
+    assert len(hyps) == 3 and hyps[2] == {"qwen3": "そこ難しいですよね", "parakeet": "そこ難しいですよね"}
+    assert any("2 條字幕＋1 段沒有字幕的空白" in x for x in logs)
+
+
+def test_pipeline_lists_missed_speech_and_by_default_only_suggests(cross_stub, monkeypatch):
+    monkeypatch.setattr(config, "CROSS_AUTO_FIX", False)
+    cross_stub.gap_answer = lambda gaps, used: [{n: "そこ難しいですよね" for n in used} for _ in gaps]
+    out, logs, _ = cross_stub.run(use_align=True)
+    text = out.read_text(encoding="utf-8")
+    assert "天気" in text and "電気" not in text                                  # 只建議：字幕沒有改
+    assert cross_stub.gaps and cross_stub.gaps[0][0] > 5.0                        # 第 2 條字幕之後的空白有送去補聽
+    check = out.with_name(out.stem + "_check.txt").read_text(encoding="utf-8-sig")
+    assert "■ 可能漏掉的話" in check and "そこ難しいですよね" in check and "■ 建議修改" in check
+    assert any("空白裡可能漏掉的話：" in x for x in logs)
 

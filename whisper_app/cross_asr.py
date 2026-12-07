@@ -97,10 +97,32 @@ def clip_spans(segments: list[dict], duration: float) -> list[list[float]]:
     return spans
 
 
-def run_cross_asr(audio_path: str, segments: list[dict], hotwords: list[str],
-                  log_func, progress_func) -> tuple[list[dict], list[str]]:
+def find_gaps(segments: list[dict], duration: float) -> list[list[float]]:
     """
-    用 CROSS_MODELS 裡的每個模型辨識每條字幕的聲音。
+    Whisper 沒有字幕的空白（至少 CROSS_GAP_MIN_SEC 秒），給「補聽空白」用；很長的空白切成 CROSS_GAP_CHUNK_SEC 秒一段。
+    前後各留 0.1 秒，不會聽到旁邊那條字幕的頭尾。
+    """
+    gaps, cursor = [], 0.0
+    for seg in sorted(segments, key=lambda s: s["start"]):
+        if seg["start"] - cursor >= config.CROSS_GAP_MIN_SEC:
+            gaps.append((cursor, seg["start"]))
+        cursor = max(cursor, seg["end"])
+    if duration - cursor >= config.CROSS_GAP_MIN_SEC:
+        gaps.append((cursor, duration))
+    out = []
+    for lo, hi in gaps:
+        lo, hi = lo + 0.1, hi - 0.1
+        n = max(1, int(-(-(hi - lo) // config.CROSS_GAP_CHUNK_SEC)))   # 無條件進位
+        step = (hi - lo) / n
+        out.extend([round(lo + i * step, 3), round(lo + (i + 1) * step, 3)] for i in range(n))
+    return out
+
+
+def run_cross_asr(audio_path: str, segments: list[dict], hotwords: list[str],
+                  log_func, progress_func, gaps=()) -> tuple[list[dict], list[str]]:
+    """
+    用 CROSS_MODELS 裡的每個模型辨識每條字幕的聲音（另外給 gaps 時，也辨識這些空白：結果接在後面，
+    回傳的 hyps 長度是 len(segments) + len(gaps)）。
     回傳 (每條字幕 {模型名稱: 結果 或 None}, 成功跑完的模型名稱)。某個模型失敗（沒裝、顯存不足…）只記在日誌、
     那個模型的結果全部是 None，不會讓整個檔案失敗；取消則照常往外丟。
     """
@@ -112,7 +134,7 @@ def run_cross_asr(audio_path: str, segments: list[dict], hotwords: list[str],
             names.append(name)
         else:
             log_func(f"!!! [交叉比對] 不認得的模型「{name}」（whisper_app/config.py 的 CROSS_MODELS），略過")
-    hyps = [{name: None for name in names} for _ in segments]
+    hyps = [{name: None for name in names} for _ in range(len(segments) + len(gaps))]
     if not names or not segments:
         return hyps, []
 
@@ -120,7 +142,7 @@ def run_cross_asr(audio_path: str, segments: list[dict], hotwords: list[str],
     audio = JOBS.run_interruptibly(decode_audio, audio_path, sampling_rate=config.SAMPLE_RATE)  # 長影片要解碼好幾秒
     decode_sec = time.perf_counter() - t0
     duration = len(audio) / config.SAMPLE_RATE
-    spans = clip_spans(segments, duration)
+    spans = clip_spans(segments, duration) + [list(g) for g in gaps]
     used = []
     tmp = Path(tempfile.mkdtemp(prefix="whisper_cross_"))
     try:
@@ -147,7 +169,8 @@ def run_cross_asr(audio_path: str, segments: list[dict], hotwords: list[str],
                 "backend": name, "model_name": model_name(name), "device": config.CROSS_DEVICE,
                 "sample_rate": config.SAMPLE_RATE, "audio_npy": str(audio_npy), "clips": spans, "options": options,
             }, ensure_ascii=False), encoding="utf-8")
-            log_func(f"[交叉比對] 用 {label} 再聽一次（{len(spans)} 條）…")
+            log_func(f"[交叉比對] 用 {label} 再聽一次（{len(segments)} 條字幕"
+                     + (f"＋{len(gaps)} 段沒有字幕的空白" if gaps else "") + "）…")
             try:
                 code, tail = _server(name).run(
                     job_json, result_json, log_func,
@@ -155,8 +178,8 @@ def run_cross_asr(audio_path: str, segments: list[dict], hotwords: list[str],
                 if code != 0 or not result_json.exists():
                     raise RuntimeError("\n".join(tail) if tail else f"代碼 {code}，沒有輸出")
                 texts = json.loads(result_json.read_text(encoding="utf-8"))["texts"]
-                if len(texts) != len(segments):
-                    raise RuntimeError(f"結果數量不符（送出 {len(segments)} 條，收到 {len(texts)} 條）")
+                if len(texts) != len(spans):
+                    raise RuntimeError(f"結果數量不符（送出 {len(spans)} 條，收到 {len(texts)} 條）")
             except JobCancelled:
                 raise
             except Exception as e:

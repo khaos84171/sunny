@@ -5,6 +5,12 @@ from whisper_app import config, cross_asr, crosscheck as cc
 from whisper_app.models import Word
 
 
+@pytest.fixture(autouse=True)
+def auto_fix(monkeypatch):
+    """這個檔案大多在測「直接修改」；只建議的模式（預設）在最後面另外測。"""
+    monkeypatch.setattr(config, "CROSS_AUTO_FIX", True)
+
+
 def fixed(primary, q, p, protect=()):
     edits, held = cc.vote(primary, {"qwen3": q, "parakeet": p}, protect)
     return cc.apply_edits(primary, edits), [h.reason for h in held]
@@ -221,3 +227,60 @@ def test_no_items_means_no_checklist_and_the_old_one_is_removed(tmp_path):
     old = cc.checklist_path(srt)
     old.write_text("上一次的清單", encoding="utf-8")
     assert cc.write_checklist(srt, [], [], [], "a.mp4") is None and not old.exists()
+
+
+# ---------------- 口語、填空詞不算差別（例子來自 35 分鐘影片跟人工校對版的比較：這些都是改壞的）----------------
+@pytest.mark.parametrize("whisper, others, reason", [
+    ("個人練習っていうのが8割以上", "個人練習っていうのがもう8割以上", "filler"),
+    ("意外と忙しい", "意外とそのなんか忙しい", "filler"),
+    ("素晴らしいよ、本当に", "素晴らしい、本当に", "filler"),
+    ("ゆっくり練習されていると思う", "ゆっくり練習されてると思う", "style"),
+    ("あんまりやったことない", "あんまやったことない", "style"),
+    ("7回くらいレッスン", "7回ぐらいレッスン", "style"),
+    ("みたいなところってあります", "みたいなとこってあります", "style"),
+])
+def test_fillers_and_colloquial_contractions_are_not_changes(whisper, others, reason):
+    assert fixed(whisper, others, others) == (whisper, [reason])
+
+
+def test_real_content_differences_are_still_found():
+    assert fixed("自分っていう部下を大事に", "自分っていう空間を大事に", "自分っていう空間を大事に")[0] == "自分っていう空間を大事に"
+
+
+# ---------------- 只建議、不直接改（預設）----------------
+def test_by_default_differences_are_only_suggested(monkeypatch):
+    monkeypatch.setattr(config, "CROSS_AUTO_FIX", False)
+    segs = [seg(0, "自分っていう部下を大事に", [Word(0, 1, "自分っていう"), Word(1, 2, "部下を大事に")])]
+    logs = []
+    stats = cc.apply_crosscheck(segs, [{"qwen3": "自分っていう空間を大事に", "parakeet": "自分っていう空間を大事に"}],
+                                LABELS, logs.append)
+    assert segs[0]["text"] == "自分っていう部下を大事に" and segs[0]["words"][1].word == "部下を大事に"   # 字幕沒有改
+    item = stats["items"][0]
+    assert item["kind"] == "suggest" and item["after"] == "自分っていう空間を大事に" and stats["suggested"] == 1
+    assert any("字幕沒有改" in x for x in logs)
+
+
+def test_checklist_shows_suggestions_and_missed_speech(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CROSS_AUTO_FIX", False)
+    segs = [seg(0, "自分っていう部下を大事に"), seg(10, "こんにちは")]
+    hyps = [{"qwen3": "自分っていう空間を大事に", "parakeet": "自分っていう空間を大事に"}, {"qwen3": "こんにちは", "parakeet": "こんにちは"}]
+    items = cc.apply_crosscheck(segs, hyps, LABELS, lambda m: None)["items"]
+    items += cc.missed_speech([(3.0, 8.0)], [{"qwen3": "そこ難しいですよね", "parakeet": "そこが難しいですね"}], LABELS)
+    subs = [{"start": 0.0, "end": 2.0, "text": "自分っていう部下を大事に", "src": 0}, {"start": 10.0, "end": 12.0, "text": "こんにちは", "src": 1}]
+    text = cc.write_checklist(tmp_path / "a.srt", items, segs, subs, "a.mp4").read_text(encoding="utf-8-sig")
+    missing = text.split("■ 可能漏掉的話")[1].split("■ 建議修改")[0]
+    assert "#1～#2 之間  00:00:03,000 ～ 00:00:08,000" in missing and "Qwen3-ASR：そこ難しいですよね" in missing
+    suggest = text.split("■ 建議修改")[1]
+    assert "原本     ：自分っていう部下を大事に" in suggest and "建議     ：自分っていう空間を大事に" in suggest
+
+
+# ---------------- 補聽空白 ----------------
+def test_missed_speech_needs_real_words_from_both_models():
+    gaps = [(0, 5), (5, 10), (10, 15), (15, 20)]
+    hyps = [{"qwen3": "そこ難しいですよね", "parakeet": "そこ難しいですね"},     # 兩個都聽到話 → 列
+            {"qwen3": "ラララ", "parakeet": ""},                                 # 只有一個聽到（音樂上常見）→ 不列
+            {"qwen3": "えー", "parakeet": "あの"},                               # 只有語助詞 → 不列
+            {"qwen3": "そうです", "parakeet": None}]                             # 只有一個模型能用：它聽到就列
+    found = cc.missed_speech(gaps, hyps, LABELS)
+    assert [x["span"] for x in found] == [(0, 5), (15, 20)]
+
