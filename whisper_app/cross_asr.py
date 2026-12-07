@@ -60,7 +60,8 @@ def worker_command(name: str) -> list[str]:
         py = "~/" + shlex.quote(python[2:]) if python.startswith("~/") else shlex.quote(python)
         script = shlex.quote(to_wsl_path(str(config.ASR_WORKER)))
         distro = (cfg.get("wsl_distro") or "").strip()
-        return (["wsl.exe"] + (["-d", distro] if distro else [])
+        user = (cfg.get("wsl_user") or "").strip()
+        return (["wsl.exe"] + (["-d", distro] if distro else []) + (["-u", user] if user else [])
                 + ["--", "bash", "-lc",
                    f"exec env PYTHONIOENCODING=utf-8 PYTHONUTF8=1 PYTHONUNBUFFERED=1 {py} {script} --serve {keep}"])
     if python.startswith("~"):

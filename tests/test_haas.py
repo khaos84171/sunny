@@ -115,10 +115,10 @@ def test_on_windows_haas_is_started_inside_wsl(monkeypatch):
         "exec env PYTHONIOENCODING=utf-8 PYTHONUTF8=1 PYTHONUNBUFFERED=1 "
         "~/Haas-ASR/.venv/bin/python '/mnt/d/桌面/whisper/tool/asr_worker.py' --serve 120"]
     backends = {k: dict(v) for k, v in config.CROSS_BACKENDS.items()}
-    backends["haas"].update(wsl_distro="Ubuntu-24.04", python="/opt/haas env/bin/python")
+    backends["haas"].update(wsl_distro="Ubuntu-24.04", wsl_user="khaos", python="/opt/haas env/bin/python")
     monkeypatch.setattr(config, "CROSS_BACKENDS", backends)
     cmd = cross_asr.worker_command("haas")
-    assert cmd[:4] == ["wsl.exe", "-d", "Ubuntu-24.04", "--"] and "'/opt/haas env/bin/python'" in cmd[-1]
+    assert cmd[:6] == ["wsl.exe", "-d", "Ubuntu-24.04", "-u", "khaos", "--"] and "'/opt/haas env/bin/python'" in cmd[-1]
     qwen = cross_asr.worker_command("qwen3")                                    # 沒設 wsl 的照舊用 Windows 的 Python
     assert qwen[1:] == ["D:\\桌面\\whisper\\tool\\asr_worker.py", "--serve", "120"] and qwen[0] != "wsl.exe"
 

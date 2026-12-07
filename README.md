@@ -120,6 +120,7 @@ pip install -U qwen-asr
 
 照這個步驟裝，`config.py` 不用改（預設就是 `~/Haas-ASR/.venv/bin/python`）。Ubuntu 不是 WSL 的預設發行版時，
 在 `CROSS_BACKENDS["haas"]["wsl_distro"]` 填它的名稱（`wsl -l -v` 看得到）。
+從 PowerShell 執行 `wsl.exe -- whoami` 顯示 `root`、但 Haas 是裝在你自己的帳號下時，在 `wsl_user` 填你的 Linux 帳號名稱。
 勾選的 hotwords 會變成 Haas 的自訂詞彙；漢字的詞要在 `HOTWORD_READINGS` 補上讀音才有效果。
 
 **Parakeet**（可選）：`pip install -U "nemo_toolkit[asr]"`，再把 `"parakeet"` 加進 `CROSS_MODELS`。
