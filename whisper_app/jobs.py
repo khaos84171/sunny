@@ -175,8 +175,16 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # Windows：不要為�
 
 
 def _child_env(**extra) -> dict:
-    """子程序的環境變數：輸出一律用 UTF-8，主程式才不會讀到亂碼。"""
-    return dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", **extra)
+    """
+    子程序的環境變數：輸出一律用 UTF-8，主程式才不會讀到亂碼。
+    主程式為了 faster-whisper 加進 PATH 的 CUDA DLL 資料夾（cuda_dlls.py）拿掉：子程序用 PyTorch，
+    它自己帶的 cuDNN 小版本不同，混到就會出現 cudnnGetLibConfig 錯誤。
+    """
+    from .cuda_dlls import strip_added_dirs
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", **extra)
+    if "PATH" in env:
+        env["PATH"] = strip_added_dirs(env["PATH"])
+    return env
 
 
 def _console_python() -> str:

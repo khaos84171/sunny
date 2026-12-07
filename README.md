@@ -139,6 +139,7 @@ PyTorch 和 faster-whisper 各自帶一份小版本不同的 cuDNN 9，放在同
 
 - **看不到錯誤訊息**：用雙擊啟動時沒有終端機，所有錯誤都寫進腳本資料夾的 `whisper_app.log`（超過 2 MB 會換檔，只留最近 3 份舊的；資料夾不能寫入時改放系統暫存資料夾）。啟動失敗也會跳出訊息框。
 - **缺套件**：訊息框會顯示目前使用的 Python 路徑與該用哪個 Python 安裝。電腦上有好幾個 Python 時，請用同一個。
+- **`Library cublas64_12.dll is not found or cannot be loaded`（或找不到 `cudnn_ops64_9.dll`）**：GPU 版 Whisper 需要 CUDA 12 的 cuBLAS 與 cuDNN 9，用「日誌第一行顯示的那個 Python」安裝 `python -m pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"`，重新開啟程式就會自動找到。在那之前程式會自動改用 CPU 轉錄（慢很多），不會整個失敗。電腦上有好幾個 Python 時，可以在 `.vbs` 開頭的 `PYTHONW_PATH` 指定要用哪一個。
 - **Demucs 失敗並提到 CPU 版 PyTorch**：把 `SEPARATION_DEVICE` 改成 `"cpu"`，或安裝 CUDA 版 PyTorch。
 - **字幕時間跟影片對不起來**：確認選的是同一部影片。字幕若是剪輯軟體匯出且時間軸起點不是整數小時（例如從 00:59:50 開始），需要先平移到從 0 開始再對齊。
 - **手動改過的字幕被重跑的結果取代了**：看輸出資料夾裡 `檔名.srt.<時間>.bak`，那是被取代之前的版本，把 `.bak` 拿掉就能還原。

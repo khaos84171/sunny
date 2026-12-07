@@ -17,7 +17,7 @@ from .splitter import _ensure_min_display, merge_fragments, split_boundary_mode,
 from .srt_io import add_leading_blank, format_timestamp, is_blank_text, parse_srt, write_srt
 from .stage_timer import StageTimer
 from .timing import apply_alignment, extend_end_to_next, finalize_aligned_timing, report_alignment
-from .transcribe import build_hotwords, get_model, looks_like_hallucination
+from .transcribe import build_hotwords, fall_back_to_cpu, get_model, is_gpu_library_error, looks_like_hallucination
 
 
 def align_existing_srt(srt_path: str, media_path: str,
@@ -101,48 +101,61 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
         transcribe_input = str(input_path)
     JOBS.check()
 
-    # 載入模型、解碼音訊、轉錄每一段都是停不下來的呼叫：用可中斷的方式等，按取消才能馬上反應
-    model = JOBS.run_interruptibly(get_model, log_func)
-    timer.lap("載入 Whisper 模型")
-
     # hotwords 由前端勾選傳入；每部影片出場的人不同，只放這次用得到的詞
     hotwords = build_hotwords(hotword_list)
     log_func(f"本次使用的 hotwords：{hotwords if hotwords else '（無）'}")
-
-    segments, info = JOBS.run_interruptibly(
-        model.transcribe,
-        transcribe_input,
-        **config.TRANSCRIBE_OPTIONS,
-        word_timestamps=use_split,  # 拆分需要每個詞的時間
-        hotwords=hotwords or None,
-    )
-    timer.lap("解碼音訊與 VAD")   # model.transcribe() 在回傳前就解碼完整段音訊、跑完 VAD；真正的解碼在下面的迴圈裡
-
-    log_func(f"轉錄來源: {transcribe_input}")
-    log_func(f"音訊總長度: {info.duration:.2f} 秒")
-    log_func(f"VAD 後語音長度: {info.duration_after_vad:.2f} 秒")
 
     # 要做對齊時，對齊佔進度條最後 20%；交叉比對佔它前面的 CROSS_PROGRESS_SHARE；剩下的都是轉錄
     align_weight = 0.2 if use_align else 0.0
     cross_weight = config.CROSS_PROGRESS_SHARE if use_cross else 0.0
     transcribe_weight = 1.0 - align_weight - cross_weight
-    total = max(info.duration, 0.01)
-    raw = []  # Whisper 原本的片段（還沒拆）
-    for segment in JOBS.iter_interruptibly(segments):  # Whisper 是在這個迴圈裡一段一段轉錄的；按取消不用等它做完手上這段
-        JOBS.check()
-        text = segment.text.strip()
-        no_speech = getattr(segment, "no_speech_prob", None)
-        if looks_like_hallucination(text, no_speech, getattr(segment, "avg_logprob", None)):
-            shown = f"，無語音機率 {no_speech:.2f}" if no_speech is not None else ""
-            log_func(f"[幻覺過濾] 略過 [{format_timestamp(segment.start)}] {text}{shown}")
+
+    def run_whisper():
+        """載入模型並轉錄，回傳 (Whisper 原本的片段（還沒拆）, 音訊資訊)。"""
+        # 載入模型、解碼音訊、轉錄每一段都是停不下來的呼叫：用可中斷的方式等，按取消才能馬上反應
+        model = JOBS.run_interruptibly(get_model, log_func)
+        timer.lap("載入 Whisper 模型")
+        segments, info = JOBS.run_interruptibly(
+            model.transcribe,
+            transcribe_input,
+            **config.TRANSCRIBE_OPTIONS,
+            word_timestamps=use_split,  # 拆分需要每個詞的時間
+            hotwords=hotwords or None,
+        )
+        timer.lap("解碼音訊與 VAD")   # model.transcribe() 在回傳前就解碼完整段音訊、跑完 VAD；真正的解碼在下面的迴圈裡
+
+        log_func(f"轉錄來源: {transcribe_input}")
+        log_func(f"音訊總長度: {info.duration:.2f} 秒")
+        log_func(f"VAD 後語音長度: {info.duration_after_vad:.2f} 秒")
+
+        total = max(info.duration, 0.01)
+        raw = []
+        for segment in JOBS.iter_interruptibly(segments):  # Whisper 是在這個迴圈裡一段一段轉錄的；按取消不用等它做完手上這段
+            JOBS.check()
+            text = segment.text.strip()
+            no_speech = getattr(segment, "no_speech_prob", None)
+            if looks_like_hallucination(text, no_speech, getattr(segment, "avg_logprob", None)):
+                shown = f"，無語音機率 {no_speech:.2f}" if no_speech is not None else ""
+                log_func(f"[幻覺過濾] 略過 [{format_timestamp(segment.start)}] {text}{shown}")
+                progress_func(min(segment.end / total, 1.0) * transcribe_weight)
+                continue
+            words = ([Word(w.start, w.end, w.word) for w in segment.words]
+                     if use_split and segment.words else None)
+            raw.append({"start": segment.start, "end": segment.end, "text": text, "words": words})
+            log_func(f"[{format_timestamp(segment.start)} --> {format_timestamp(segment.end)}] {text}")
             progress_func(min(segment.end / total, 1.0) * transcribe_weight)
-            continue
-        words = ([Word(w.start, w.end, w.word) for w in segment.words]
-                 if use_split and segment.words else None)
-        raw.append({"start": segment.start, "end": segment.end, "text": text, "words": words})
-        log_func(f"[{format_timestamp(segment.start)} --> {format_timestamp(segment.end)}] {text}")
-        progress_func(min(segment.end / total, 1.0) * transcribe_weight)
-    timer.lap("Whisper 轉錄")
+        timer.lap("Whisper 轉錄")
+        return raw, info
+
+    try:
+        raw, info = run_whisper()
+    except Exception as e:
+        # GPU 的函式庫（cuBLAS／cuDNN）載不進來：真正用到 GPU 時才會發現，所以在這裡接住，改用 CPU 整個重來
+        if not is_gpu_library_error(e) or not fall_back_to_cpu(e, log_func):
+            raise
+        JOBS.check()
+        progress_func(0.0)
+        raw, info = run_whisper()
 
     # 交叉比對：另外兩個模型再聽一次，多數決修正 Whisper 聽錯的字（要在對齊之前做，對齊才會用修正後的文字）
     cross_used = False

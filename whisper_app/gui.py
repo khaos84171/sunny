@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import platform
 import queue
+import sys
 import threading
 import traceback
 from pathlib import Path
@@ -17,6 +19,7 @@ from .dropped import collect_dropped_files
 from .jobs import JOBS, JobCancelled
 from .pipeline import align_existing_srt, process_file
 from .settings_store import load_settings, save_settings
+from .transcribe import CUDA_DLL_DIRS
 
 
 class Theme:
@@ -204,6 +207,10 @@ class App:
         root.report_callback_exception = self._report_callback_exception
         threading.Thread(target=self.worker_loop, daemon=True).start()
         self.root.after(100, self.poll_ui_queue)
+        # 電腦上有好幾個 Python 時，套件要裝在這一個（.vbs 會自己挑一個能用的，不一定是你以為的那個）
+        self.log(f"使用的 Python：{sys.executable}（{platform.python_version()}）")
+        if CUDA_DLL_DIRS:
+            self.log(f"已加入 pip 安裝的 CUDA 函式庫資料夾：{'、'.join(Path(d).parent.name for d in CUDA_DLL_DIRS)}")
         for note in runtime.STARTUP_NOTES:
             self.log(note)
 

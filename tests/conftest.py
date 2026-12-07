@@ -28,6 +28,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "STARTUP_NOTES", [])
     monkeypatch.setattr(devices, "_cuda_ok", None)
     monkeypatch.setattr(transcribe, "_loaded_model", None)
+    monkeypatch.setattr(transcribe, "_force_cpu", False)
     yield
     jobs.JOBS.cancel()  # 停掉測試裡啟動的所有背景程序
     for proc in list(jobs.JOBS._procs):
