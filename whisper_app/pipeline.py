@@ -9,7 +9,7 @@ from pathlib import Path
 from . import config, runtime
 from .aligner import run_alignment
 from .cross_asr import backend_label, find_gaps, run_cross_asr
-from .crosscheck import apply_crosscheck, checklist_path, missed_speech, write_checklist
+from .crosscheck import apply_crosscheck, checklist_path, fill_gaps, missed_speech, write_checklist
 from .jobs import JOBS, JobCancelled
 from .models import Word
 from .separation import separate_vocals
@@ -193,8 +193,15 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
                 cross_items = apply_crosscheck(raw, hyps, labels, log_func, protect=hotword_list)["items"]
                 missed = missed_speech(gaps, gap_hyps, labels)
                 cross_items += missed
+                added = fill_gaps(missed) if config.CROSS_GAP_INSERT else []
+                if added:
+                    # 補進字幕：放回時間順序，接下來跟其他片段一起對齊、拆分
+                    raw.extend(added)
+                    raw.sort(key=lambda s: s["start"])
                 if gaps:
-                    log_func(f"[交叉比對] 空白裡可能漏掉的話：{len(missed)} 段" + ("（列在檢查清單）" if missed else ""))
+                    log_func(f"[交叉比對] 空白裡可能漏掉的話：{len(missed)} 段"
+                             + (f"，已補進字幕 {len(added)} 段（檢查清單標出了補上的字幕編號，請確認）" if added
+                                else "（列在檢查清單）" if missed else ""))
                     for item in missed[:10]:
                         heard = "／".join(f"{k}：{v}" for k, v in item["others"].items())
                         log_func(f"    [{format_timestamp(item['span'][0])}] {heard}")

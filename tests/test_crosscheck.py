@@ -284,3 +284,27 @@ def test_missed_speech_needs_real_words_from_both_models():
     found = cc.missed_speech(gaps, hyps, LABELS)
     assert [x["span"] for x in found] == [(0, 5), (15, 20)]
 
+
+# ---------------- 插在詞中間的殘片不提出（例子來自實際影片）----------------
+def test_insertions_in_the_middle_of_a_word_are_dropped():
+    pytest.importorskip("janome")
+    other = "さらにやられたところまでどういうふうにやったかちょっと見せていただければと思います。鶴崎にレッスンをしていただける"
+    edits, held = cc.vote("さらに、鶴崎にレッスンをしていただける", {"a": other, "b": other})
+    assert not any(e.new == "らにや" for e in edits)
+    assert "mid_word" in [h.reason for h in held] or "too_long" in [h.reason for h in held]
+    out, reasons = fixed("これだけピタッと一等星が光るのが", "これだけピタッてちょっと一等星が光ると", "これだけピタッてちょっと一等星が光ると")
+    assert "ちょッ" not in out and "mid_word" in reasons                         # 「ピタ｜ッてちょ｜ッと」不提出
+    assert out == "これだけピタッと一等星が光ると"                                # 「のが」→「と」照樣提出
+
+
+# ---------------- 補進字幕 ----------------
+def test_fill_gaps_uses_the_first_model_that_heard_words():
+    items = [{"kind": "missing", "span": (10.0, 14.0), "why": "",
+              "others": {"Qwen3-ASR": "えー", "Parakeet": "そこ難しいですよね"}}]       # 第一個只有語助詞：跳過
+    segs = cc.fill_gaps(items)
+    assert len(segs) == 1 and segs[0]["text"] == "そこ難しいですよね" and segs[0]["gap_fill"]
+    words = segs[0]["words"]
+    assert "".join(w.word for w in words) == "そこ難しいですよね"
+    assert words[0].start == 10.0 and words[-1].end == 14.0 and all(a.end == b.start for a, b in zip(words, words[1:]))
+    assert items[0]["seg"] is segs[0] and items[0]["filled_from"] == "Parakeet"
+

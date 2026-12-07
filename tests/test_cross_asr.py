@@ -340,3 +340,20 @@ def test_pipeline_lists_missed_speech_and_by_default_only_suggests(cross_stub, m
     assert "■ 可能漏掉的話" in check and "そこ難しいですよね" in check and "■ 建議修改" in check
     assert any("空白裡可能漏掉的話：" in x for x in logs)
 
+
+def test_missed_speech_is_filled_into_the_subtitles_and_aligned(cross_stub, monkeypatch):
+    cross_stub.gap_answer = lambda gaps, used: [{n: "そこ難しいですよね" for n in used} for _ in gaps]
+    out, logs, _ = cross_stub.run(use_align=True)
+    srt = out.read_text(encoding="utf-8")
+    assert "そこ難しいですよね" in srt                                           # 補進字幕了
+    aligned = [t for t, _ in cross_stub.aligned[0]]
+    assert "そこ難しいですよね" in aligned                                        # 跟其他字幕一起對齊
+    check = out.with_name(out.stem + "_check.txt").read_text(encoding="utf-8-sig")
+    assert "已補進字幕（用 Qwen3-ASR 的文字" in check
+    assert any("已補進字幕 " in x for x in logs)
+    monkeypatch.setattr(config, "CROSS_GAP_INSERT", False)
+    out, logs, _ = cross_stub.run(use_align=True)
+    assert "そこ難しいですよね" not in out.read_text(encoding="utf-8")
+    check = out.with_name(out.stem + "_check.txt").read_text(encoding="utf-8-sig")
+    assert "可能漏掉的話" in check and "已補進字幕" not in check and "#2 之後" in check   # 只列出位置
+

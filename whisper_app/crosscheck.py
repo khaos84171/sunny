@@ -125,6 +125,23 @@ def _colloquial(key: str) -> str:
     return key
 
 
+def _at_word_boundary(text: str, pos: int) -> bool:
+    """pos 是不是 janome 斷詞的詞與詞之間（沒裝 janome 時一律當作是）。"""
+    global _janome
+    if _JanomeTokenizer is None or pos <= 0 or pos >= len(text):
+        return True
+    if _janome is None:
+        _janome = _JanomeTokenizer()
+    offset = 0
+    for t in _janome.tokenize(text):
+        if offset == pos:
+            return True
+        offset += len(t.surface)
+        if offset > pos:
+            return False
+    return True
+
+
 def _reading(text: str) -> str | None:
     """讀音（平假名，比較用）；沒裝 janome 時回傳 None。"""
     global _janome
@@ -221,6 +238,8 @@ def vote(primary: str, others: dict[str, str | None], protect=()) -> tuple[list[
                 reason = "filler"       # 只差在語助詞或感嘆詞：「へー」／「え」、多了「えー」「もう」「なんか」
             elif _colloquial(normalize_key(primary)) == _colloquial(normalize_key(primary[:start] + new_text + primary[end:])):
                 reason = "style"        # 只差在口語縮寫：「やっぱり」／「やっぱ」、「している」／「してる」
+            elif not a_key and not _at_word_boundary(primary, start):
+                reason = "mid_word"     # 插在一個詞的中間（「さ｜らにや｜らに」）：多半是另一句話的殘片，不是漏聽的字
             elif max(len(a_key), len(winner)) > config.CROSS_MAX_CHANGE_CHARS:
                 reason = "too_long"
             elif not _clean_cut(a_pos, prev, nxt) or not all(_clean_cut(regions[v][4], regions[v][2] - 1, regions[v][3])
@@ -404,6 +423,42 @@ def missed_speech(gaps: list, gap_hyps: list[dict], labels: dict[str, str]) -> l
     return items
 
 
+def fill_gaps(items: list[dict]) -> list[dict]:
+    """
+    把「可能漏掉的話」做成新的片段（給 pipeline 補進字幕）：用排在最前面、有聽到話的模型的文字（others 的順序就是
+    CROSS_MODELS 的順序）。詞用 janome 斷（沒裝就一個字一個詞），時間先平均分配在那段空白裡，之後對齊會換成實際的時間。
+    在 item 裡記下 seg 與 filled_from，檢查清單才找得到補上的字幕編號。回傳新的片段。
+    """
+    new = []
+    for item in items:
+        if item["kind"] != "missing":
+            continue
+        picked = next(((k, v.strip()) for k, v in item["others"].items()
+                       if v and len(_strip_long(normalize_key(v))) >= config.CROSS_GAP_MIN_CHARS
+                       and not _is_soft(normalize_key(v))), None)
+        if picked is None:
+            continue
+        label, text = picked
+        start, end = item["span"]
+        seg = {"start": start, "end": end, "text": text, "words": _even_words(text, start, end), "gap_fill": True}
+        item["seg"], item["filled_from"] = seg, label
+        new.append(seg)
+    return new
+
+
+def _even_words(text: str, start: float, end: float) -> list:
+    from .splitter import _get_janome   # 有 hotwords 字典的那一個
+    tok = _get_janome()
+    pieces = [t.surface for t in tok.tokenize(text)] if tok is not None else list(text)
+    total = max(sum(len(p) for p in pieces), 1)
+    words, pos = [], 0
+    for p in pieces:
+        t0 = start + (end - start) * pos / total
+        pos += len(p)
+        words.append(Word(t0, start + (end - start) * pos / total, p))
+    return words
+
+
 def worth_reviewing(text: str) -> bool:
     """太短（CROSS_REVIEW_MIN_CHARS）或只有感嘆詞／語助詞的字幕不列進建議檢查：其他模型在這種地方本來就各聽各的。"""
     key = _strip_long(normalize_key(text))
@@ -444,7 +499,14 @@ def write_checklist(srt_path, items: list[dict], segments: list[dict], subs: lis
 
     def entry(item: dict) -> list[str]:
         if item["kind"] == "missing":
-            lines = [f"{gap_label(item['span'])}  {format_timestamp(item['span'][0])} ～ {format_timestamp(item['span'][1])}"]
+            i = index.get(id(item["seg"])) if item.get("seg") is not None else None
+            nos = numbers.get(i, []) if i is not None else []
+            if nos:   # 已經補進字幕：標出補上的字幕編號
+                label = f"#{nos[0]}" if len(nos) == 1 else f"#{nos[0]}～{nos[-1]}"
+                lines = [f"{label}  {format_timestamp(starts[i])}  已補進字幕（用 {item['filled_from']} 的文字，請確認；"
+                         f"音樂上聽出來的雜訊請刪掉）"]
+            else:
+                lines = [f"{gap_label(item['span'])}  {format_timestamp(item['span'][0])} ～ {format_timestamp(item['span'][1])}"]
             width = max(_display_width(n) for n in item["others"])
             for name, text in item["others"].items():
                 lines.append(f"    {name + ' ' * (width - _display_width(name))}：{text or '（沒聽到）'}")
