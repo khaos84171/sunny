@@ -181,7 +181,8 @@ def _child_env(**extra) -> dict:
     它自己帶的 cuDNN 小版本不同，混到就會出現 cudnnGetLibConfig 錯誤。
     """
     from .cuda_dlls import strip_added_dirs
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", **extra)
+    # PYTHONUNBUFFERED：子程序的輸出馬上送回來（不然卡住時連它最後印了什麼都看不到）
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONUNBUFFERED="1", **extra)
     if "PATH" in env:
         env["PATH"] = strip_added_dirs(env["PATH"])
     return env

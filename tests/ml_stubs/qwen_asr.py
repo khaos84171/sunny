@@ -1,4 +1,6 @@
 """測試用的假 qwen_asr（說明見 fake_asr_common.py）。"""
+import os
+import time
 from types import SimpleNamespace
 
 from fake_asr_common import Module, answer, check_installed, log
@@ -9,6 +11,8 @@ check_installed("qwen", "qwen_asr")
 class Qwen3ASRModel:
     @classmethod
     def from_pretrained(cls, name, dtype=None, device_map=None, **kwargs):
+        if os.environ.get("FAKE_ASR_LOAD_DELAY"):
+            time.sleep(float(os.environ["FAKE_ASR_LOAD_DELAY"]))
         log(f"load qwen {name} {device_map} {dtype}")
         return cls()
 

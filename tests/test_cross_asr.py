@@ -100,6 +100,19 @@ def test_low_vram_mode_still_reuses_qwen_with_the_model_waiting_in_ram(workers, 
     assert any("沿用已載入的 Qwen3-ASR" in x for x in logs)
 
 
+def test_slow_model_loading_shows_each_step_and_keeps_saying_it_is_still_loading(workers, monkeypatch):
+    """載入很久時，日誌要看得出停在哪一步（匯入套件／下載模型檔／放上 GPU），而且定期報「還在載入」。"""
+    monkeypatch.setenv("ASR_WORKER_HEARTBEAT_SEC", "0.2")
+    monkeypatch.setenv("FAKE_ASR_LOAD_DELAY", "0.9")
+    _, used, logs, _ = workers.run()
+    assert "qwen3" in used
+    steps = [x for x in logs if x.startswith("[交叉比對:Qwen3-ASR] Qwen3-ASR：")]
+    assert [x.split("：", 1)[1] for x in steps] == ["匯入 qwen-asr 套件…", "下載／確認模型檔…", "讀取模型…"]
+    assert any("還在載入 Qwen3-ASR…" in x and "目前：讀取模型" in x for x in logs)
+    assert any("Qwen3-ASR 模型載入完成（" in x for x in logs)
+    assert "snapshot_download Qwen/Qwen3-ASR-1.7B" in workers.model_log()
+
+
 def test_a_missing_model_does_not_stop_the_others(workers, monkeypatch):
     monkeypatch.setenv("FAKE_ASR_MISSING", "parakeet")
     hyps, used, logs, _ = workers.run()

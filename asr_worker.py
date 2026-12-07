@@ -43,10 +43,15 @@ import numpy as np
 
 MIN_CLIP_SEC = 0.3   # 太短的片段前後補靜音到這個長度（模型對極短的輸入常常什麼都不輸出）
 STATUS_EVERY_SEC = 3.0   # 辨識中每隔多久在日誌報一次進度（條數、預計剩下的時間、最新聽到的內容）
+LOAD_HEARTBEAT_SEC = float(os.environ.get("ASR_WORKER_HEARTBEAT_SEC") or 30)   # 載入模型時每隔多久報一次「還在載入」
+
+
+_emit_lock = threading.Lock()
 
 
 def emit(kind: str, msg) -> None:
-    print(f"{kind} {msg}", flush=True)
+    with _emit_lock:  # 載入模型時另一個執行緒也會報進度，一行一行不要交錯
+        print(f"{kind} {msg}", flush=True)
 
 
 def local_path(path: str) -> str:
@@ -85,9 +90,27 @@ class _Backend:
         if device == "auto" and self.device == "cpu":
             emit("LOG", "偵測不到可用的 NVIDIA GPU，改用 CPU（會慢很多）")
         emit("LOG", f"載入 {self.label} 模型：{model_name}（{self.device}）…（第一次使用會自動下載）")
-        self._load(model_name)
+        self._stage = "匯入套件"
+        started = time.time()
+        done = threading.Event()
+
+        def heartbeat() -> None:
+            # 載入卡住時才看得出卡在哪一步；連這個都不再出現，代表整個程序停住了（不是在慢慢下載）
+            while not done.wait(LOAD_HEARTBEAT_SEC):
+                emit("LOG", f"還在載入 {self.label}…（已經 {int(time.time() - started)} 秒，目前：{self._stage}）")
+
+        threading.Thread(target=heartbeat, daemon=True).start()
+        try:
+            self._load(model_name)
+        finally:
+            done.set()
         self._parked = False
-        emit("LOG", f"{self.label} 模型載入完成")
+        emit("LOG", f"{self.label} 模型載入完成（{int(time.time() - started)} 秒）")
+
+    def _step(self, stage: str) -> None:
+        """載入的下一個步驟：記下來給「還在載入」用，也寫進日誌。"""
+        self._stage = stage
+        emit("LOG", f"{self.label}：{stage}…")
 
     def _modules(self) -> list:
         return []
@@ -115,9 +138,21 @@ class Qwen3Backend(_Backend):
 
     def _load(self, model_name: str) -> None:
         import torch
+        self._step("匯入 qwen-asr 套件")
         from qwen_asr import Qwen3ASRModel
+        path = model_name
+        if not os.path.isdir(model_name):
+            try:
+                from huggingface_hub import snapshot_download
+            except ImportError:
+                snapshot_download = None
+            if snapshot_download is not None:
+                # 先把模型檔準備好（第一次會下載，進度會顯示在視窗上）；已經下載過就只是確認一下
+                self._step("下載／確認模型檔")
+                path = snapshot_download(model_name)
+        self._step("讀取模型並放上 GPU" if self.device.startswith("cuda") else "讀取模型")
         dtype = torch.bfloat16 if self.device.startswith("cuda") else torch.float32
-        self.model = Qwen3ASRModel.from_pretrained(model_name, dtype=dtype, device_map=self.device,
+        self.model = Qwen3ASRModel.from_pretrained(path, dtype=dtype, device_map=self.device,
                                                    max_inference_batch_size=-1, max_new_tokens=512)
 
     def _modules(self) -> list:
