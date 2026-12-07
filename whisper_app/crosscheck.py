@@ -22,6 +22,7 @@ from __future__ import annotations
 import collections
 import re
 import unicodedata
+from pathlib import Path
 
 from . import config
 from .models import Word
@@ -98,12 +99,20 @@ def similarity(a: str, b: str) -> float:
 _filler_re = None
 
 
-def _only_fillers(key: str) -> bool:
+def _strip_long(key: str) -> str:
+    """拿掉長音「ー」：「でーす」＝「です」、「へー」＝「へ」。"""
+    return key.replace("ー", "")
+
+
+def _is_soft(key: str) -> bool:
+    """空的，或只由語助詞／感嘆詞組成（不算長音）：這種差別只是語氣，不是聽錯。"""
     global _filler_re
     if _filler_re is None:
-        alts = sorted({normalize_key(f) for f in config.CROSS_FILLERS if normalize_key(f)}, key=len, reverse=True)
+        words = tuple(config.CROSS_FILLERS) + tuple(getattr(config, "CROSS_INTERJECTIONS", ()))
+        alts = sorted({_strip_long(normalize_key(f)) for f in words} - {""}, key=len, reverse=True)
         _filler_re = re.compile("(?:" + "|".join(map(re.escape, alts)) + ")+") if alts else re.compile("(?!)")
-    return bool(key) and _filler_re.fullmatch(key) is not None
+    key = _strip_long(key)
+    return not key or _filler_re.fullmatch(key) is not None
 
 
 _janome = None
@@ -199,8 +208,10 @@ def vote(primary: str, others: dict[str, str | None], protect=()) -> tuple[list[
                 reason = "edge"
             elif any(start < g_end and g_start < max(end, start + 1) for g_start, g_end in guarded):
                 reason = "hotword"
-            elif _only_fillers(a_key or winner) and (not a_key or not winner):
-                reason = "filler"
+            elif _strip_long(a_key) == _strip_long(winner):
+                reason = "tone"         # 只差在長音：「こっからでーす」／「こっからです」
+            elif _is_soft(a_key) and _is_soft(winner):
+                reason = "filler"       # 只差在語助詞或感嘆詞：「へー」／「え」、多了「えー」
             elif max(len(a_key), len(winner)) > config.CROSS_MAX_CHANGE_CHARS:
                 reason = "too_long"
             elif not _clean_cut(a_pos, prev, nxt) or not all(_clean_cut(regions[v][4], regions[v][2] - 1, regions[v][3])
@@ -271,6 +282,7 @@ def apply_crosscheck(segments: list[dict], hyps: list[dict], labels: dict[str, s
     """
     stats = collections.Counter()
     review, fixes = [], []
+    items = []   # 給 write_checklist 用：{"kind", "seg", "why", "before", "others"}
     keep = []
     for seg, others in zip(segments, hyps):
         available = {k: v for k, v in others.items() if v is not None}
@@ -283,14 +295,20 @@ def apply_crosscheck(segments: list[dict], hyps: list[dict], labels: dict[str, s
             continue
         if all(normalize_key(v) == a_key for v in available.values()):
             stats["same"] += 1
+        shown_others = {labels.get(k, k): v for k, v in available.items()}
         heard = [k for k, v in available.items() if normalize_key(v)]
         if not heard and len(available) >= config.CROSS_MIN_VOTES:
             stats["unheard"] += 1
             if config.CROSS_DROP_UNHEARD:
                 stats["dropped"] += 1
                 log_func(f"[交叉比對] 刪除 [{when}] {text}（其他模型都聽不到任何字）")
+                items.append({"kind": "dropped", "seg": seg, "why": "其他模型都聽不到任何字", "before": text,
+                              "others": shown_others})
                 continue
-            review.append(f"    [{when}]（其他模型都聽不到任何字，可能是幻覺）{text}")
+            if worth_reviewing(text):
+                review.append(f"    [{when}]（其他模型都聽不到任何字，可能是幻覺）{text}")
+                items.append({"kind": "review", "seg": seg, "why": "其他模型都聽不到任何字，可能是 Whisper 編出來的",
+                              "before": text, "others": shown_others})
             keep.append(seg)
             continue
 
@@ -310,12 +328,18 @@ def apply_crosscheck(segments: list[dict], hyps: list[dict], labels: dict[str, s
             changes = "、".join(f"「{e.old}」→「{e.new}」" for e in edits)
             who = "、".join(labels.get(v, v) for v in edits[0].voters)
             fixes.append(f"    [{when}] {changes}（{who} 一致）\n        {text}\n      → {seg['text']}")
-        elif max((similarity(text, v) for v in available.values()), default=1.0) < config.CROSS_REVIEW_SIM:
-            shown = "／".join(f"{labels.get(k, k)}：{v or '（沒聽到）'}" for k, v in available.items())
+            items.append({"kind": "fixed", "seg": seg, "why": f"{changes}（{who} 一致）", "before": text,
+                          "others": shown_others})
+        elif (max((similarity(text, v) for v in available.values()), default=1.0) < config.CROSS_REVIEW_SIM
+              and worth_reviewing(text)):
+            shown = "／".join(f"{k}：{v or '（沒聽到）'}" for k, v in shown_others.items())
             review.append(f"    [{when}]（跟其他模型差很多）{text}\n        {shown}")
+            items.append({"kind": "review", "seg": seg, "why": "跟其他模型差很多", "before": text, "others": shown_others})
         for h in held:
             if h.reason == "too_long":
                 review.append(f"    [{when}]（其他模型一致聽成「{h.new}」，差太多沒有自動改）{text}")
+                items.append({"kind": "review", "seg": seg, "why": f"其他模型一致聽成「{h.new}」，差太多沒有自動改",
+                              "before": text, "others": shown_others})
         keep.append(seg)
     segments[:] = keep
 
@@ -333,4 +357,71 @@ def apply_crosscheck(segments: list[dict], hyps: list[dict], labels: dict[str, s
             for line in review[30:]:
                 print(line)
     stats["review"] = len(review)
-    return dict(stats)
+    result = dict(stats)
+    result["items"] = items
+    return result
+
+
+def worth_reviewing(text: str) -> bool:
+    """太短（CROSS_REVIEW_MIN_CHARS）或只有感嘆詞／語助詞的字幕不列進建議檢查：其他模型在這種地方本來就各聽各的。"""
+    key = _strip_long(normalize_key(text))
+    return len(key) >= config.CROSS_REVIEW_MIN_CHARS and not _is_soft(key)
+
+
+def _display_width(text: str) -> int:
+    """畫面上的寬度：全形字（中日文）算 2 格，清單裡的冒號才對得齊。"""
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
+
+
+def checklist_path(srt_path) -> Path:
+    srt_path = Path(srt_path)
+    return srt_path.with_name(srt_path.stem + "_check.txt")
+
+
+def write_checklist(srt_path, items: list[dict], segments: list[dict], subs: list[dict], media_name: str):
+    """
+    在字幕檔旁邊寫一份「<字幕檔名>_check.txt」：建議檢查的地方（附 SRT 編號、時間、三個模型的版本），
+    以及自動修改過的地方。segments 是最後的 Whisper 片段（拆分前），subs 是真正寫進 SRT 的字幕（含開頭空白字幕），
+    編號才會跟 SRT 一致。沒有任何項目時不寫，並刪掉上一次留下的舊清單（免得看到過時的內容）。回傳寫出的路徑或 None。
+    """
+    path = checklist_path(srt_path)
+    if not items:
+        path.unlink(missing_ok=True)
+        return None
+    index = {id(seg): i for i, seg in enumerate(segments)}
+    numbers, starts = {}, {}
+    for no, sub in enumerate(subs, start=1):
+        for src in sub.get("srcs") or ([sub["src"]] if sub.get("src") is not None else []):
+            numbers.setdefault(src, []).append(no)
+            starts.setdefault(src, sub["start"])
+
+    def entry(item: dict) -> list[str]:
+        i = index.get(id(item["seg"]))
+        nos = numbers.get(i, []) if i is not None else []
+        label = "（已刪除）" if not nos else f"#{nos[0]}" if len(nos) == 1 else f"#{nos[0]}～{nos[-1]}"
+        start = starts.get(i, item["seg"]["start"]) if i is not None else item["seg"]["start"]
+        lines = [f"{label}  {format_timestamp(start)}  {item['why']}"]
+        names = ["原本", "改成"] if item["kind"] == "fixed" else ["Whisper"]
+        width = max(_display_width(n) for n in names + list(item["others"]))
+        pad = lambda n: n + " " * (width - _display_width(n))   # noqa: E731
+        if item["kind"] == "fixed":
+            lines.append(f"    {pad('原本')}：{item['before']}")
+            lines.append(f"    {pad('改成')}：{item['seg']['text']}")
+        else:
+            lines.append(f"    {pad('Whisper')}：{item['before']}")
+        for name, text in item["others"].items():
+            lines.append(f"    {pad(name)}：{text or '（沒聽到）'}")
+        return lines + [""]
+
+    groups = [("建議檢查（字幕文字可能跟實際說的不一樣）", [x for x in items if x["kind"] == "review"]),
+              ("已自動修改（另外兩個模型一致，跟 Whisper 不同）", [x for x in items if x["kind"] == "fixed"]),
+              ("已刪除（其他模型都聽不到任何字）", [x for x in items if x["kind"] == "dropped"])]
+    out = [f"交叉比對檢查清單：{media_name}", f"字幕檔：{Path(srt_path).name}",
+           "（# 後面是字幕檔裡的編號，時間是那條字幕開始的時間）", ""]
+    for title, group in groups:
+        if group:
+            out += [f"■ {title}：{len(group)} 處", ""]
+            for item in sorted(group, key=lambda x: x["seg"]["start"]):
+                out += entry(item)
+    path.write_text("\n".join(out), encoding="utf-8-sig")   # 有 BOM：舊版記事本也不會變亂碼
+    return path

@@ -157,3 +157,67 @@ def test_clip_spans_are_padded_but_stay_out_of_neighbours(monkeypatch):
     assert cross_asr.clip_spans(segs, 10.0) == [[0.0, 2.1], [2.0, 4.25], [5.75, 10.0]]
     overlapping = [{"start": 1.0, "end": 3.0}, {"start": 2.5, "end": 4.0}]
     assert cross_asr.clip_spans(overlapping, 10.0) == [[0.75, 3.0], [2.5, 4.25]]
+
+
+# ---------------- 只差語氣不改、太短的不列進建議檢查（例子來自實際影片的日誌）----------------
+def test_elongation_alone_is_not_a_change():
+    assert fixed("こっからでーす", "こっからです", "こっからです") == ("こっからでーす", ["tone"])
+
+
+def test_interjections_are_not_swapped_for_each_other():
+    assert fixed("へー", "え", "え") == ("へー", ["filler"])
+    assert fixed("はい、そう", "いや、そう", "いや、そう") == ("はい、そう", ["filler"])
+
+
+def test_real_substitutions_and_particles_are_still_voted_on():
+    assert fixed("これは本当の", "あれは本当だ", "あれは本当だ")[0] == "あれは本当だ"
+    assert fixed("東京は行く", "東京に行く", "東京に行く")[0] == "東京に行く"
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("へー", False), ("はい", False), ("いやー", False), ("ちょっと", False), ("その", False), ("え…", False),
+    ("5から", True), ("高松が", True), ("え、薬味だけ?", True), ("ありがとうございます", True),
+])
+def test_short_or_interjection_only_lines_are_not_worth_reviewing(text, expected):
+    assert cc.worth_reviewing(text) is expected
+
+
+def test_review_list_skips_interjections_but_keeps_real_suspects():
+    segs = [seg(61, "はい"), seg(17, "え、薬味だけ?")]
+    hyps = [{"qwen3": "じゃあ", "parakeet": "ちゅ"}, {"qwen3": "エックスレビだけ", "parakeet": "フェックス指だけ"}]
+    logs = []
+    stats = cc.apply_crosscheck(segs, hyps, LABELS, logs.append)
+    assert stats["review"] == 1 and [x["before"] for x in stats["items"]] == ["え、薬味だけ?"]
+    assert not any("はい" in x and "差很多" in x for x in logs)
+
+
+# ---------------- 檢查清單檔 ----------------
+def test_checklist_lists_srt_numbers_all_versions_and_fixes(tmp_path):
+    segs = [seg(0, "今日は天気がいい"), seg(5, "え、薬味だけ?"), seg(9, "こんにちは")]
+    hyps = [{"qwen3": "今日は電気がいい", "parakeet": "今日は電気がいい"},
+            {"qwen3": "エックスレビだけ", "parakeet": "フェックス指だけ"}, {"qwen3": "こんにちは", "parakeet": "こんにちは"}]
+    items = cc.apply_crosscheck(segs, hyps, LABELS, lambda m: None)["items"]
+    # 最後的字幕：開頭空白字幕、第 1 段拆成兩條、第 2 段跟第 3 段合併成一條
+    subs = [{"start": 0.0, "end": 0.1, "text": "\u200b"},
+            {"start": 0.1, "end": 1.0, "text": "今日は", "src": 0}, {"start": 1.0, "end": 2.0, "text": "電気がいい", "src": 0},
+            {"start": 5.2, "end": 9.5, "text": "え、薬味だけ?こんにちは", "src": 1, "srcs": [1, 2]}]
+    srt = tmp_path / "影片_large-v3_sep_cross_align.srt"
+    path = cc.write_checklist(srt, items, segs, subs, "影片.mp4")
+    assert path == tmp_path / "影片_large-v3_sep_cross_align_check.txt"
+    raw = path.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")                                     # 有 BOM：記事本不會亂碼
+    text = raw.decode("utf-8-sig")
+    assert "影片.mp4" in text and srt.name in text
+    review = text.split("■ 建議檢查")[1].split("■ 已自動修改")[0]
+    assert "#4  00:00:05,200  跟其他模型差很多" in review                        # 編號跟 SRT 一致、時間是最後的時間
+    assert "Whisper  ：え、薬味だけ?" in review and "Qwen3-ASR：エックスレビだけ" in review and "Parakeet ：フェックス指だけ" in review
+    fixed_part = text.split("■ 已自動修改")[1]
+    assert "#2～3  00:00:00,100" in fixed_part and "原本" in fixed_part and "今日は天気がいい" in fixed_part
+    assert "改成" in fixed_part and "今日は電気がいい" in fixed_part
+
+
+def test_no_items_means_no_checklist_and_the_old_one_is_removed(tmp_path):
+    srt = tmp_path / "a.srt"
+    old = cc.checklist_path(srt)
+    old.write_text("上一次的清單", encoding="utf-8")
+    assert cc.write_checklist(srt, [], [], [], "a.mp4") is None and not old.exists()

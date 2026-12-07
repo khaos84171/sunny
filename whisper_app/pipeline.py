@@ -9,7 +9,7 @@ from pathlib import Path
 from . import config, runtime
 from .aligner import run_alignment
 from .cross_asr import backend_label, run_cross_asr
-from .crosscheck import apply_crosscheck
+from .crosscheck import apply_crosscheck, checklist_path, write_checklist
 from .jobs import JOBS, JobCancelled
 from .models import Word
 from .separation import separate_vocals
@@ -166,6 +166,7 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
 
     # 交叉比對：另外兩個模型再聽一次，多數決修正 Whisper 聽錯的字（要在對齊之前做，對齊才會用修正後的文字）
     cross_used = False
+    cross_items = None   # 交叉比對有跑完時：要寫進檢查清單的項目
     if use_cross and raw:
         try:
             hyps, used = run_cross_asr(
@@ -182,7 +183,8 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
                 if len(used) < config.CROSS_MIN_VOTES:
                     log_func(f"[交叉比對] 只有 {len(used)} 個模型可以用，這次只列出差異、不自動修正"
                              f"（至少要 {config.CROSS_MIN_VOTES} 個模型寫法一致才改）")
-                apply_crosscheck(raw, hyps, {n: backend_label(n) for n in used}, log_func, protect=hotword_list)
+                cross_items = apply_crosscheck(raw, hyps, {n: backend_label(n) for n in used}, log_func,
+                                               protect=hotword_list)["items"]
                 cross_used = len(used) >= config.CROSS_MIN_VOTES
         timer.lap("交叉比對")
         JOBS.check()
@@ -245,6 +247,13 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
     output_filename = f"{base}_{config.WHISPER_MODEL}_{sep_tag}{cross_tag}{align_tag}{split_tag}.srt"
     output_path = os.path.join(runtime.output_dir, output_filename)
     write_srt(output_path, subs, log_func)
+    if cross_items is not None and config.CROSS_CHECKLIST:
+        # SRT 寫好之後才寫清單：編號要跟最後的字幕檔一致（拆分、合併、開頭空白字幕都算進去）
+        checklist = write_checklist(output_path, cross_items, raw, subs, input_path.name)
+        if checklist:
+            log_func(f"[交叉比對] 檢查清單已儲存：{checklist}")
+        else:
+            log_func(f"[交叉比對] 沒有需要檢查的地方（不另外輸出 {checklist_path(output_path).name}）")
     timer.lap("寫入檔案")
 
     progress_func(1.0)

@@ -252,3 +252,16 @@ def test_with_only_one_model_differences_are_listed_but_not_fixed(cross_stub):
     assert out.name == "影片_large-v3_nosep.srt" and "天気" in out.read_text(encoding="utf-8")
     assert any("只列出差異" in x for x in logs)
     assert Path(out).parent == Path(runtime.output_dir)
+
+
+def test_pipeline_writes_the_checklist_next_to_the_srt(cross_stub):
+    out, logs, _ = cross_stub.run(use_align=True)
+    check = out.with_name(out.stem + "_check.txt")
+    assert check.exists() and "今日は電気" in check.read_text(encoding="utf-8-sig")
+    assert any("檢查清單已儲存" in x for x in logs)
+    cross_stub.answer = lambda segs: ([{"qwen3": "今日は天気", "parakeet": "今日は天気"},
+                                       {"qwen3": "こんにちは", "parakeet": "こんにちは"}], ["qwen3", "parakeet"])
+    out2, logs, _ = cross_stub.run(use_align=True)
+    assert out2.name == "影片_large-v3_nosep_cross_align.srt" and not check.exists()   # 沒有要檢查的：舊清單刪掉
+    assert any("沒有需要檢查的地方" in x for x in logs)
+
