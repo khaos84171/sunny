@@ -87,6 +87,19 @@ def test_workers_are_reused_and_park_the_model_on_the_cpu_between_files(workers,
     assert any("沿用已載入的 Qwen3-ASR" in x for x in logs)
 
 
+def test_low_vram_mode_still_reuses_qwen_with_the_model_waiting_in_ram(workers, monkeypatch):
+    """4 GB 顯示卡：Qwen3-ASR 做完把模型搬到記憶體、程序留著，下一個檔案只要搬回 GPU，不用重新載入。"""
+    monkeypatch.setenv("FAKE_CUDA", "1")
+    monkeypatch.setattr(config, "LOW_VRAM_MODE", True)
+    workers.run()
+    _, used, logs, _ = workers.run()
+    log = workers.model_log()
+    assert used == ["qwen3", "parakeet"]
+    assert log.count("load qwen Qwen/Qwen3-ASR-0.6B") == 1                     # 小模型，只載入一次
+    assert log.count("qwen to cpu") == 2 and log.count("qwen to cuda") == 1
+    assert any("沿用已載入的 Qwen3-ASR" in x for x in logs)
+
+
 def test_a_missing_model_does_not_stop_the_others(workers, monkeypatch):
     monkeypatch.setenv("FAKE_ASR_MISSING", "parakeet")
     hyps, used, logs, _ = workers.run()

@@ -21,6 +21,9 @@ from .workers import WorkerServer
 
 SERVERS: dict[str, WorkerServer] = {}   # 每種模型一個常駐程序（可能各自用不同的 Python 環境）
 
+# 做完一個檔案會把模型搬到記憶體（不佔顯存）的模型；Haas 不會（NeMo 的 CUDA graph 解碼器搬來搬去不保險），見 asr_worker.py
+_PARKS_TO_CPU = {"qwen3", "parakeet"}
+
 
 def backend_label(name: str) -> str:
     return (config.CROSS_BACKENDS.get(name) or {}).get("label", name)
@@ -54,7 +57,8 @@ def worker_command(name: str) -> list[str]:
     """
     cfg = config.CROSS_BACKENDS[name]
     python = (cfg.get("python") or "").strip()
-    keep = "0" if low_vram() else str(config.CROSS_KEEP_ALIVE_SEC)   # 省顯存模式：用完就結束，顯存完全釋放
+    # 省顯存模式：會一直佔著顯存的模型（Haas）用完就結束；會把模型搬到記憶體的照樣留著等下一個檔案
+    keep = "0" if low_vram() and name not in _PARKS_TO_CPU else str(config.CROSS_KEEP_ALIVE_SEC)
     if cfg.get("wsl") and _is_windows():
         python = python or "python3"
         py = "~/" + shlex.quote(python[2:]) if python.startswith("~/") else shlex.quote(python)

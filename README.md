@@ -189,7 +189,7 @@ PyTorch 和 faster-whisper 各自帶一份小版本不同的 cuDNN 9，放在同
 - **看不到錯誤訊息**：用雙擊啟動時沒有終端機，所有錯誤都寫進腳本資料夾的 `whisper_app.log`（超過 2 MB 會換檔，只留最近 3 份舊的；資料夾不能寫入時改放系統暫存資料夾）。啟動失敗也會跳出訊息框。
 - **缺套件**：訊息框會顯示目前使用的 Python 路徑與該用哪個 Python 安裝。電腦上有好幾個 Python 時，請用同一個。
 - **`Library cublas64_12.dll is not found or cannot be loaded`（或找不到 `cudnn_ops64_9.dll`）**：GPU 版 Whisper 需要 CUDA 12 的 cuBLAS 與 cuDNN 9，用「日誌第一行顯示的那個 Python」安裝 `python -m pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"`，重新開啟程式就會自動找到。在那之前程式會自動改用 CPU 轉錄（慢很多），不會整個失敗。電腦上有好幾個 Python 時，可以在 `.vbs` 開頭的 `PYTHONW_PATH` 指定要用哪一個。
-- **顯示卡顯存小（例如 4 GB 的筆電 RTX 3050）**：程式會自動開啟省顯存模式（`LOW_VRAM_MODE`，顯存不超過 `LOW_VRAM_GB` = 6 GB 時）：Whisper 轉錄完先把模型搬到記憶體讓出顯存、交叉比對的模型用完就結束、Qwen3-ASR 改用 0.6B。日誌開頭會寫「省顯存模式」。還是出現 `out of memory` 時，可以把 `WHISPER_COMPUTE_TYPE` 改成 `"int8_float16"`（Whisper 顯存約減半，準確度幾乎不變）。
+- **顯示卡顯存小（例如 4 GB 的筆電 RTX 3050）**：程式會自動開啟省顯存模式（`LOW_VRAM_MODE`，顯存不超過 `LOW_VRAM_GB` = 6 GB 時）：Whisper 轉錄完先把模型搬到記憶體讓出顯存、Qwen3-ASR 用完也把模型搬到記憶體等下一個檔案（Haas 用完就結束）、Qwen3-ASR 改用 0.6B。日誌開頭會寫「省顯存模式」。還是出現 `out of memory` 時，可以把 `WHISPER_COMPUTE_TYPE` 改成 `"int8_float16"`（Whisper 顯存約減半，準確度幾乎不變）。
 - **交叉比對日誌出現「Haas 失敗」**：訊息會說缺什麼。常見的是 WSL 沒裝好（在 PowerShell 執行 `wsl -l -v` 確認）、WSL 裡 `nvidia-smi` 看不到顯示卡、或 `~/Haas-ASR` 沒有照上面的步驟裝。Haas 失敗時只剩 Qwen3-ASR，這次只列出差異、不修正。
 - **Demucs 失敗並提到 CPU 版 PyTorch**：把 `SEPARATION_DEVICE` 改成 `"cpu"`，或安裝 CUDA 版 PyTorch。
 - **字幕時間跟影片對不起來**：確認選的是同一部影片。字幕若是剪輯軟體匯出且時間軸起點不是整數小時（例如從 00:59:50 開始），需要先平移到從 0 開始再對齊。

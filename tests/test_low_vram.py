@@ -125,11 +125,13 @@ def test_old_ctranslate2_without_unload_just_drops_the_model(whisper, monkeypatc
 
 
 # ---------------- 交叉比對 ----------------
-def test_cross_check_models_quit_after_each_file_and_qwen_uses_the_small_model(monkeypatch):
+def test_only_haas_quits_after_each_file_and_qwen_uses_the_small_model(monkeypatch):
     monkeypatch.setattr(cross_asr, "_is_windows", lambda: False)
-    monkeypatch.setattr(config, "CROSS_KEEP_ALIVE_SEC", 120)
-    assert cross_asr.worker_command("qwen3")[-1] == "120" and cross_asr.model_name("qwen3") == "Qwen/Qwen3-ASR-1.7B"
+    monkeypatch.setattr(config, "CROSS_KEEP_ALIVE_SEC", 1800)
+    assert cross_asr.worker_command("qwen3")[-1] == "1800" and cross_asr.worker_command("haas")[-1] == "1800"
+    assert cross_asr.model_name("qwen3") == "Qwen/Qwen3-ASR-1.7B"
     monkeypatch.setattr(config, "LOW_VRAM_MODE", True)
-    assert cross_asr.worker_command("qwen3")[-1] == "0" and cross_asr.worker_command("haas")[-1] == "0"
+    # Qwen3-ASR 用完把模型搬到記憶體等下一個檔案（不用重新載入）；Haas 會一直佔著顯存，用完就結束
+    assert cross_asr.worker_command("qwen3")[-1] == "1800" and cross_asr.worker_command("haas")[-1] == "0"
     assert cross_asr.model_name("qwen3") == "Qwen/Qwen3-ASR-0.6B"
     assert cross_asr.model_name("haas") == "third-intelligence/Haas-ja-v1.0"   # 沒有設 low_vram_model 的照舊

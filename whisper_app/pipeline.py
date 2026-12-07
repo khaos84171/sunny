@@ -88,7 +88,7 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
     )
     if low_vram():
         gb = gpu_memory_gb()
-        log_func(f"省顯存模式{f'（顯示卡顯存 {gb:g} GB）' if gb else ''}：Whisper 轉錄完先讓出顯存，交叉比對的模型用完就結束")
+        log_func(f"省顯存模式{f'（顯示卡顯存 {gb:g} GB）' if gb else ''}：Whisper 轉錄完先讓出顯存，交叉比對的模型用完也讓出顯存")
 
     # 有做人聲分離時，分離佔進度條的前一段，轉錄與對齊縮進剩下的部分
     overall_progress = progress_func

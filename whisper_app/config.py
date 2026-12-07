@@ -53,7 +53,8 @@ WHISPER_CPU_COMPUTE_TYPE = "int8"  # 用 CPU 時的計算精度（CPU 不支援 
 # Whisper large-v3 本身就要約 3 GB 顯存，原本會一直留在 GPU 上；顯存小的時候，交叉比對、對齊、人聲分離會擠不進去。
 # 省顯存模式會：
 #   1. Whisper 轉錄完先把模型搬到記憶體（RAM），讓出顯存給後面的步驟；下一個檔案轉錄前再搬回 GPU（只要幾秒，不用重新讀檔）
-#   2. 交叉比對的模型每次用完就結束程序，顯存完全釋放（下一個檔案要重新載入模型，會慢一點）
+#   2. 交叉比對的模型用完就讓出顯存：Qwen3-ASR／Parakeet 把模型搬到記憶體等下一個檔案（只要幾秒就搬回來）；
+#      Haas 不能這樣搬，用完就結束程序（下一個檔案要重新載入）
 #   3. Qwen3-ASR 改用 CROSS_BACKENDS["qwen3"]["low_vram_model"]（0.6B，約 1.2 GB；1.7B 的模型本身就要 3.4 GB）
 LOW_VRAM_MODE = "auto"   # "auto" = 顯示卡顯存不超過 LOW_VRAM_GB 就開啟；True／False = 強制開／關
 LOW_VRAM_GB = 6
@@ -210,7 +211,9 @@ CROSS_BACKENDS = {
     ),
 }
 CROSS_DEVICE = "auto"            # "auto" = 有 NVIDIA GPU 就用，沒有就用 CPU（很慢）；也可寫死 "cuda"／"cpu"
-CROSS_KEEP_ALIVE_SEC = 120       # 做完後程序留著等下一個檔案幾秒（省掉重新載入模型）；0 = 每個檔案都重新載入
+CROSS_KEEP_ALIVE_SEC = 1800      # 做完後程序留著等下一個檔案幾秒（省掉重新載入模型）；0 = 每個檔案都重新載入。
+                                 # 要比「人聲分離＋Whisper 轉錄」一個檔案花的時間長，不然輪到交叉比對時程序早就結束了。
+                                 # 等待期間模型放在記憶體（RAM），不佔顯存（Qwen3-ASR 0.6B 約 2 GB、1.7B 約 4 GB 記憶體）
 CROSS_PAD_SEC = 0.25             # 每條字幕的聲音前後各多取幾秒（Whisper 的時間常常偏一點；不會超過前後句的時間）
 CROSS_MIN_VOTES = 2              # 至少要有幾個模型寫法一致，才改掉 Whisper 的寫法
 CROSS_MAX_CHANGE_CHARS = 12      # 一處修改最多換掉幾個字；超過就只列在日誌，不改（一大段完全不同，多半是切錯聲音或整句幻覺）
