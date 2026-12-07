@@ -196,3 +196,12 @@ def test_status_line_shows_count_time_left_and_the_latest_text(worker_mod):
     assert worker_mod.status_line(120, 120, 95.0, "") == "辨識完成 120/120 條，花了 1 分 35 秒"
     assert worker_mod.status_line(1, 2, 1.0, "あ" * 40).endswith("「" + "あ" * 30 + "…」")
 
+
+def test_readings_typed_in_the_window_override_the_config(haas):
+    haas.run(hotwords=("伊沢", "鶴崎修功"))
+    assert "vocabulary={'伊沢': ['いざわ'], '鶴崎修功': []}" in haas.model_log()
+    import whisper_app.cross_asr as ca
+    logs = []
+    ca.run_cross_asr("/x/a.wav", SEGMENTS, ["伊沢", "鶴崎修功"], logs.append, lambda p: None,
+                     readings={"鶴崎修功": ["つるさきひさのり"], "伊沢": ["いさわ"]})
+    assert "vocabulary={'伊沢': ['いさわ'], '鶴崎修功': ['つるさきひさのり']}" in haas.model_log()

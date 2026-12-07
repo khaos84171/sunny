@@ -492,3 +492,22 @@ def test_pixel_sizes_scale_with_the_screen_dpi(make_app):
     app = make_app()
     scale = app.root.winfo_fpixels("1i") / 96.0
     assert app._px(100) == round(100 * scale)
+
+
+def test_temporary_hotwords_are_sent_with_the_job_and_remembered(make_app, monkeypatch, tmp_path):
+    app = make_app()
+    assert app.extra_hotwords_var.get() == ""
+    got = []
+    monkeypatch.setattr(gui, "process_file", lambda path, *a, **k: got.append((a[3], k.get("hotword_readings"))))
+    app.extra_hotwords_var.set("鶴崎修功=つるさきひさのり、黒鍵 クイズ")                 # 「クイズ」已經勾了：不重複
+    media = tmp_path / "a.mp4"
+    media.write_bytes(b"1")
+    app._handle_dropped([str(media)])
+    assert wait_for(lambda: got)
+    words, readings = got[0]
+    assert words[-2:] == ["鶴崎修功", "黒鍵"] and words.count("クイズ") == 1
+    assert readings == {"鶴崎修功": ["つるさきひさのり"]}
+    assert any("鶴崎修功" in x for x in queued_logs(app) + [window_text(app)])
+    spin(app.root, 0.8)
+    assert json.loads(config.SETTINGS_FILE.read_text(encoding="utf-8"))["extra_hotwords"].startswith("鶴崎修功")
+    assert make_app().extra_hotwords_var.get() == "鶴崎修功=つるさきひさのり、黒鍵 クイズ"

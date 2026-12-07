@@ -119,7 +119,7 @@ def find_gaps(segments: list[dict], duration: float) -> list[list[float]]:
 
 
 def run_cross_asr(audio_path: str, segments: list[dict], hotwords: list[str],
-                  log_func, progress_func, gaps=()) -> tuple[list[dict], list[str]]:
+                  log_func, progress_func, gaps=(), readings: dict | None = None) -> tuple[list[dict], list[str]]:
     """
     用 CROSS_MODELS 裡的每個模型辨識每條字幕的聲音（另外給 gaps 時，也辨識這些空白：結果接在後面，
     回傳的 hyps 長度是 len(segments) + len(gaps)）。
@@ -162,7 +162,9 @@ def run_cross_asr(audio_path: str, segments: list[dict], hotwords: list[str],
                 options["language"] = cfg["language"]
             if cfg.get("use_hotwords") and hotwords:
                 options["context"] = "、".join(hotwords)                      # Qwen3-ASR：提示文字
-                options["vocabulary"] = {w: list(config.HOTWORD_READINGS.get(w, [])) for w in hotwords}  # Haas：自訂詞彙＋讀音
+                # Haas：自訂詞彙＋讀音（視窗上臨時寫的讀音優先，其次是 config 的 HOTWORD_READINGS）
+                options["vocabulary"] = {w: list((readings or {}).get(w) or config.HOTWORD_READINGS.get(w, []))
+                                         for w in hotwords}
             if "decoder" in cfg:
                 options["decoder"] = cfg["decoder"]
             job_json.write_text(json.dumps({

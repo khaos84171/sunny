@@ -72,8 +72,12 @@ def align_existing_srt(srt_path: str, media_path: str,
 
 def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool,
                   hotword_list: list[str],
-                  log_func, progress_func, add_blank: bool = True, use_cross: bool = False) -> str:
-    """處理單一檔案：（可選）人聲分離 -> 轉錄 ->（可選）交叉比對 ->（可選）時間戳對齊 -> 輸出 SRT，回傳輸出檔案路徑。"""
+                  log_func, progress_func, add_blank: bool = True, use_cross: bool = False,
+                  hotword_readings: dict | None = None) -> str:
+    """
+    處理單一檔案：（可選）人聲分離 -> 轉錄 ->（可選）交叉比對 ->（可選）時間戳對齊 -> 輸出 SRT，回傳輸出檔案路徑。
+    hotword_readings：視窗上臨時加的 hotwords 的讀音（{詞: [讀音, ...]}），交叉比對的 Haas 用。
+    """
     input_path = Path(file_path)
     base = input_path.stem  # 用原始檔名作為輸出檔名的基礎，取代固定的 "abc"
     timer = StageTimer()    # 每個階段花了幾秒，最後在日誌印一份總表
@@ -176,7 +180,7 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
             hyps, used = run_cross_asr(
                 transcribe_input, raw, hotword_list, log_func,
                 lambda frac: progress_func(transcribe_weight + cross_weight * frac),
-                gaps=gaps,
+                gaps=gaps, readings=hotword_readings,
             )
             hyps, gap_hyps = hyps[:len(raw)], hyps[len(raw):]
         except JobCancelled:

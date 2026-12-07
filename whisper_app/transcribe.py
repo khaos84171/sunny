@@ -122,6 +122,30 @@ def looks_like_hallucination(text: str, no_speech_prob, avg_logprob) -> bool:
             or (avg_logprob is not None and avg_logprob <= config.HALLUCINATION_MAX_AVG_LOGPROB))
 
 
+_EXTRA_SPLIT = re.compile(r"[、，,;；\s\u3000]+")
+
+
+def parse_extra_hotwords(text: str) -> tuple[list[str], dict[str, list[str]]]:
+    """
+    視窗上「臨時」hotwords 欄位的內容 → (詞的列表, {詞: [讀音, ...]})。
+    詞用「、」、逗號或空白分開；寫成「鶴崎修功=つるさきひさのり」可以順便給讀音（交叉比對的 Haas 用），
+    好幾個讀音用「/」分開。重複的詞只算一次。
+    """
+    words, readings = [], {}
+    for part in _EXTRA_SPLIT.split(text or ""):
+        word, _, reading = part.partition("=")
+        word = word.strip()
+        if not word:
+            continue
+        if word not in words:
+            words.append(word)
+        for r in reading.replace("／", "/").split("/"):
+            r = r.strip()
+            if r and r not in readings.setdefault(word, []):
+                readings[word].append(r)
+    return words, {w: r for w, r in readings.items() if r}
+
+
 def build_hotwords(words: list[str]) -> str:
     """把勾選的 hotwords 串成傳給 Whisper 的字串。"""
     if not words:

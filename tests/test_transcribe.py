@@ -111,3 +111,15 @@ def test_build_hotwords_with_japanese_punctuation(monkeypatch):
 def test_build_hotwords_plain_style(monkeypatch):
     monkeypatch.setattr(config, "HOTWORDS_JA_PUNCTUATION", False)
     assert transcribe.build_hotwords(["クイズ", "東大"]) == "クイズ, 東大"
+
+
+# ---------------- 臨時 hotwords ----------------
+@pytest.mark.parametrize("text, words, readings", [
+    ("", [], {}),
+    ("鶴崎修功=つるさきひさのり、島津拓実 黒鍵,暗譜=あんぷ／あんぶ", ["鶴崎修功", "島津拓実", "黒鍵", "暗譜"],
+     {"鶴崎修功": ["つるさきひさのり"], "暗譜": ["あんぷ", "あんぶ"]}),
+    ("黒鍵、黒鍵=こっけん\n黒鍵", ["黒鍵"], {"黒鍵": ["こっけん"]}),          # 重複的詞只算一次，讀音合併
+    ("=あ、 、黒鍵=", ["黒鍵"], {}),                                              # 空的詞、空的讀音略過
+])
+def test_parse_extra_hotwords(text, words, readings):
+    assert transcribe.parse_extra_hotwords(text) == (words, readings)

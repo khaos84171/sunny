@@ -19,7 +19,7 @@ from .dropped import collect_dropped_files
 from .jobs import JOBS, JobCancelled
 from .pipeline import align_existing_srt, process_file
 from .settings_store import load_settings, save_settings
-from .transcribe import CUDA_DLL_DIRS
+from .transcribe import CUDA_DLL_DIRS, parse_extra_hotwords
 
 
 class Theme:
@@ -194,7 +194,7 @@ class App:
         self._build_hotwords(controls.body)
         self._build_log_panel(body)
         for var in [self.use_sep_var, self.use_align_var, self.use_split_var, self.add_blank_var,
-                    self.use_cross_var, *self.hotword_vars.values()]:
+                    self.use_cross_var, self.extra_hotwords_var, *self.hotword_vars.values()]:
             var.trace_add("write", self._on_setting_changed)  # 建好之後才掛，建立時的預設值不算「改動」
 
         # --- 背景處理：佇列 + 工作執行緒 ---
@@ -273,7 +273,30 @@ class App:
 
         self.hotword_vars: dict[str, tk.BooleanVar] = {}
         self._hotword_row(frame, "人名", config.HOTWORD_NAME_CANDIDATES, pady=(6, 2))
-        self._hotword_row(frame, "通用詞", config.HOTWORD_COMMON_CANDIDATES, pady=(6, 8))
+        self._hotword_row(frame, "通用詞", config.HOTWORD_COMMON_CANDIDATES, pady=(6, 2))
+        self._extra_hotword_row(frame)
+
+    def _extra_hotword_row(self, parent):
+        """「臨時」：這次影片才用得到、候選清單裡沒有的詞（人名、專有名詞），直接打字加進來。"""
+        row = ttk.Frame(parent, style="Card.TFrame")
+        row.pack(fill="x", padx=10, pady=(6, 0))
+        ttk.Label(row, text="臨時", style="Tag.TLabel", width=-6, anchor="center").pack(side="left")
+        saved = self._settings.get("extra_hotwords")
+        self.extra_hotwords_var = tk.StringVar(value=saved if isinstance(saved, str) else "")
+        self.extra_hotwords_entry = ttk.Entry(row, textvariable=self.extra_hotwords_var, font=Theme.BODY_FONT)
+        self.extra_hotwords_entry.pack(side="left", fill="x", expand=True, padx=(8, 6))
+        ttk.Button(
+            row, text="清除", style="Small.RedOutline.TButton",
+            command=lambda: self.extra_hotwords_var.set(""),
+        ).pack(side="left")
+        ttk.Label(
+            parent, style="Hint.TLabel", wraplength=self._px(self.LEFT_W - 90), justify="left",
+            text="用「、」或空白分開，例如：鶴崎修功=つるさきひさのり、黒鍵、暗譜（「=」後面的讀音可省略，交叉比對的 Haas 用）",
+        ).pack(fill="x", padx=(10 + 52, 10), pady=(2, 8))
+
+    def extra_hotwords(self) -> tuple[list[str], dict[str, list[str]]]:
+        """「臨時」欄位的詞與讀音。"""
+        return parse_extra_hotwords(self.extra_hotwords_var.get())
 
     def _hotword_row(self, parent, tag: str, words: list[str], pady):
         row = ttk.Frame(parent, style="Card.TFrame")
@@ -390,6 +413,7 @@ class App:
         style.configure("Card.TLabel", background=Theme.WHITE, foreground=Theme.BLACK, font=Theme.BODY_FONT)
         # 自訂外框標題（Hotwords 那一列）用的文字，外觀跟一般外框標題一致
         style.configure("CardTitle.TLabel", background=Theme.WHITE, foreground=Theme.RED, font=Theme.SECTION_FONT)
+        style.configure("Hint.TLabel", background=Theme.WHITE, foreground=Theme.GRAY_TEXT, font=Theme.SUBTITLE_FONT)
         style.configure("Status.TLabel", background=Theme.WHITE, foreground=Theme.BLACK, font=Theme.BUTTON_FONT)
         # 「人名 / 通用詞」小標籤：黑底白字的小徽章，呼應黑／紅／白三色
         style.configure(
@@ -545,6 +569,7 @@ class App:
             "use_split": self.use_split_var.get(), "add_blank": self.add_blank_var.get(),
             "use_cross": self.use_cross_var.get(),
             "hotwords": {word: var.get() for word, var in self.hotword_vars.items()},
+            "extra_hotwords": self.extra_hotwords_var.get(),
         }
         if not save_settings(data) and not self._save_failed:
             self._save_failed = True  # 只提醒一次
@@ -601,6 +626,8 @@ class App:
         use_split = self.use_split_var.get()
         use_cross = self.use_cross_var.get()
         selected_hotwords = [w for w, var in self.hotword_vars.items() if var.get()]
+        extra_words, extra_readings = self.extra_hotwords()
+        selected_hotwords += [w for w in extra_words if w not in selected_hotwords]   # 臨時加的詞接在勾選的後面
         if len(media_files) > config.MANY_FILES_CONFIRM and not messagebox.askyesno(
                 "Whisper 字幕產生器", f"這次要加入 {len(media_files)} 個檔案，全部都處理嗎？", parent=self.root):
             self.log(f">>> 已取消加入（{len(media_files)} 個檔案）")
@@ -609,7 +636,7 @@ class App:
             self._enqueue({
                 "kind": "transcribe", "path": p, "use_sep": use_sep, "use_align": use_align,
                 "use_split": use_split, "hotwords": selected_hotwords, "add_blank": add_blank,
-                "use_cross": use_cross,
+                "use_cross": use_cross, "hotword_readings": extra_readings,
             })
         self.log(f">>> 已加入佇列：{len(media_files)} 個檔案"
                  f"（hotwords：{'、'.join(selected_hotwords) if selected_hotwords else '無'}）")
@@ -650,7 +677,8 @@ class App:
                     process_file(job["path"], job["use_sep"], job["use_align"],
                                  job["use_split"], job["hotwords"],
                                  self.log, self.set_progress,
-                                 add_blank=job["add_blank"], use_cross=job.get("use_cross", False))
+                                 add_blank=job["add_blank"], use_cross=job.get("use_cross", False),
+                                 hotword_readings=job.get("hotword_readings"))
                 self.set_status("完成，等待下一個檔案…")
             except JobCancelled:
                 self.log(f">>> 已取消：{name}")

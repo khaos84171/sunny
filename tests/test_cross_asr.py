@@ -224,8 +224,9 @@ def cross_stub(monkeypatch):
         def transcribe(self, path, **kw):
             return iter(segments), types.SimpleNamespace(duration=10.0, duration_after_vad=9.0)
 
-    def fake_cross(audio, segs, hotwords, log, progress, gaps=()):
+    def fake_cross(audio, segs, hotwords, log, progress, gaps=(), readings=None):
         calls.cross.append((audio, [s["text"] for s in segs], hotwords))
+        calls.readings = readings
         calls.gaps = list(gaps)
         progress(0.5)
         progress(1.0)
@@ -357,3 +358,9 @@ def test_missed_speech_is_filled_into_the_subtitles_and_aligned(cross_stub, monk
     check = out.with_name(out.stem + "_check.txt").read_text(encoding="utf-8-sig")
     assert "可能漏掉的話" in check and "已補進字幕" not in check and "#2 之後" in check   # 只列出位置
 
+
+def test_readings_from_the_window_reach_the_cross_check(cross_stub):
+    logs, prog = [], []
+    pipeline.process_file("/x/影片.mp4", False, False, True, ["鶴崎修功"], logs.append, prog.append, add_blank=False,
+                          use_cross=True, hotword_readings={"鶴崎修功": ["つるさきひさのり"]})
+    assert cross_stub.cross[-1][2] == ["鶴崎修功"] and cross_stub.readings == {"鶴崎修功": ["つるさきひさのり"]}
