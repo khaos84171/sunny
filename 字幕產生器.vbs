@@ -18,7 +18,8 @@
 
 Option Explicit
 
-Const PYTHONW_PATH = ""
+' Set to the Python 3.11 install (qwen-asr for the cross check needs Python 3.10 or newer).
+Const PYTHONW_PATH = "C:\Users\khaos\AppData\Local\Programs\Python\Python311\pythonw.exe"
 Const APP_TITLE = "Whisper Subtitle Generator"
 Const MIN_MAJOR = 3
 Const MIN_MINOR = 9
