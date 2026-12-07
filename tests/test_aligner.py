@@ -291,3 +291,26 @@ def test_cancel_does_not_wait_for_the_audio_to_be_decoded(monkeypatch):
         assert time.time() - t0 < 2 and aligner.ALIGN_SERVER._proc is None       # 沒等到解碼做完，也沒有白白啟動對齊程序
     finally:
         release.set()
+
+
+def test_model_download_progress_is_shown_in_the_window(tmp_path):
+    """第一次使用時模型要下載好幾 GB：tqdm 的進度（用 \\r 原地更新）每 10% 顯示一次，不然看起來像卡住。"""
+    import sys
+    from whisper_app.workers import WorkerServer
+    script = tmp_path / "w.py"
+    script.write_text(
+        "import sys, json\n"
+        "for line in sys.stdin:\n"
+        "    print('START', flush=True)\n"
+        "    for p in range(0, 101, 5):\n"
+        "        sys.stdout.write(f'model.safetensors: {p:3d}%|###| {p}M/100M\\r'); sys.stdout.flush()\n"
+        "    print('\\nEND 0', flush=True)\n", encoding="utf-8")
+    server = WorkerServer("交叉比對:測試", "測試程序", lambda: [sys.executable, str(script)])
+    logs = []
+    try:
+        code, tail = server.run(tmp_path / "job.json", tmp_path / "r.json", logs.append, lambda f: None)
+    finally:
+        JOBS.release(server._proc)
+    shown = [x for x in logs if "model.safetensors" in x]
+    assert code == 0 and shown[0] == "[交叉比對:測試] model.safetensors 0%" and shown[-1].endswith(" 100%")
+    assert len(shown) == 11 and not any("model.safetensors" in t for t in tail)   # 每 10% 一次；進度不算錯誤訊息

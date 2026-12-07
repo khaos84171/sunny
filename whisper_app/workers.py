@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import collections
 import json
+import re
 import subprocess
 from pathlib import Path
 
 from .jobs import JOBS, _NO_WINDOW, _child_env
+
+
+_PROGRESS_RE = re.compile(r"(\d{1,3})%\|")   # tqdm 進度條（下載模型時 huggingface_hub 印的）
 
 
 class WorkerServer:
@@ -69,6 +73,7 @@ class WorkerServer:
                 raise
             started, code = False, None
             tail = collections.deque(maxlen=15)
+            shown_pct = {}   # 每個進度條上次顯示到幾 %（每 10% 顯示一次，日誌才不會被洗版）
             for line in proc.stdout:
                 line = line.rstrip("\r\n")
                 if line.startswith("START"):
@@ -85,8 +90,17 @@ class WorkerServer:
                     log_func(f"!!! [{self.label}] " + line[6:])
                     tail.append(line[6:])
                 elif line.strip():
-                    print(line)  # transformers／NeMo 的警告、下載進度等只寫進 log 檔
-                    tail.append(line)
+                    print(line)  # transformers／NeMo 的警告、下載進度等寫進 log 檔
+                    m = _PROGRESS_RE.search(line)
+                    if m:
+                        # 下載模型的進度也顯示在視窗上（第一次使用時模型要下載好幾 GB，不然看起來像卡住）
+                        desc = line[:m.start()].strip().rstrip(":").strip() or "進度"
+                        pct = min(int(m.group(1)), 100)
+                        if pct // 10 > shown_pct.get(desc, -1) // 10 or (pct == 100 and shown_pct.get(desc) != 100):
+                            shown_pct[desc] = pct
+                            log_func(f"[{self.label}] {desc[:60]} {pct}%")
+                    else:
+                        tail.append(line)
             JOBS.check()  # 被取消時程序是被停掉的，輸出中斷，要先判斷這個
             if code is None:  # 程序在做完之前就沒了
                 if not started and attempt == 1:
