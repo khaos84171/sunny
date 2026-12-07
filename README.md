@@ -58,7 +58,7 @@
 
 ## 安裝
 
-需要 Python 3.9 以上。請用**同一個 Python** 安裝以下套件：
+需要 Python 3.9 以上；要用交叉比對的 Qwen3-ASR 則需要 **3.10 以上**（`qwen-asr` 指定的 `accelerate` 1.12.0 不支援 3.9），建議直接用 3.11。請用**同一個 Python** 安裝以下套件：
 
 ```
 pip install tkinterdnd2 faster-whisper transformers torch numpy demucs janome
@@ -91,7 +91,7 @@ pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
 pip install -U qwen-asr
 ```
 
-`qwen-asr` 會把 `transformers` 換成它指定的版本（4.57.6，對齊用的 wav2vec2 也能用）。跟其他套件衝突時，
+在 Python 3.9 上會出現 `ResolutionImpossible ... accelerate`：請改用 3.10 以上的 Python。`qwen-asr` 會把 `transformers` 換成它指定的版本（4.57.6，對齊用的 wav2vec2 也能用）。跟其他套件衝突時，
 可以另外建一個虛擬環境裝 CUDA 版 `torch` 與 `qwen-asr`，在 `CROSS_BACKENDS["qwen3"]["python"]` 填那個環境的 `python.exe`。
 
 **Haas**（只支援 Linux＋NVIDIA GPU，Windows 上要裝在 WSL2 裡；程式會自動透過 `wsl.exe` 呼叫它）：
