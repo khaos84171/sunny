@@ -21,11 +21,15 @@ CUDA_DLL_DIRS = add_nvidia_dll_dirs()
 _loaded_model = None
 _model_lock = threading.Lock()   # 載入到一半被取消時，載入還會在背景跑完；下一個檔案要等它，不能再載一份（顯存會加倍）
 _force_cpu = False               # GPU 的函式庫載入失敗過：之後都用 CPU（重新開啟程式才會再試 GPU）
+_loaded_device = None            # _loaded_model 在哪個裝置上（"cuda"／"cpu"）
 
 
 def get_model(log_func) -> WhisperModel:
-    global _loaded_model
+    global _loaded_model, _loaded_device
     with _model_lock:
+        if _loaded_model is not None and not _is_on_device(_loaded_model):
+            log_func("Whisper 模型從記憶體搬回 GPU…")
+            _loaded_model.model.load_model()
         if _loaded_model is None:
             device = "cpu" if _force_cpu else resolve_device(config.WHISPER_DEVICE)
             compute_type = config.WHISPER_COMPUTE_TYPE if device.startswith("cuda") else config.WHISPER_CPU_COMPUTE_TYPE
@@ -33,8 +37,31 @@ def get_model(log_func) -> WhisperModel:
                 log_func(f"偵測不到可用的 NVIDIA GPU，Whisper 改用 CPU（{compute_type}），速度會慢很多")
             log_func(f"載入模型中：{config.WHISPER_MODEL}（{device}／{compute_type}）…（只有第一次會比較久）")
             _loaded_model = WhisperModel(config.WHISPER_MODEL, device=device, compute_type=compute_type)
+            _loaded_device = device
             log_func("模型載入完成。")
         return _loaded_model
+
+
+def _is_on_device(model) -> bool:
+    """模型的權重還在原本的裝置上（沒被 release_gpu 搬到記憶體）。"""
+    return getattr(getattr(model, "model", None), "model_is_loaded", True)
+
+
+def release_gpu(log_func) -> None:
+    """
+    省顯存模式：Whisper 轉錄完，把模型的權重搬到記憶體（RAM），讓出顯存給交叉比對、對齊、人聲分離。
+    下一次 get_model 會自動搬回 GPU（不用重新讀檔，只要幾秒）。舊版 CTranslate2 不支援搬移時，整個丟掉、下次重新載入。
+    """
+    global _loaded_model, _loaded_device
+    with _model_lock:
+        if _loaded_model is None or not (_loaded_device or "").startswith("cuda") or not _is_on_device(_loaded_model):
+            return
+        try:
+            _loaded_model.model.unload_model(to_cpu=True)
+            log_func("[省顯存] Whisper 模型先搬到記憶體，讓出顯存給後面的步驟")
+        except Exception as e:
+            _loaded_model, _loaded_device = None, None
+            log_func(f"[省顯存] Whisper 模型無法搬到記憶體（{e}），先釋放掉，下一個檔案會重新載入")
 
 
 # CTranslate2 找不到／載不進 CUDA 函式庫時的錯誤，例如
@@ -64,7 +91,7 @@ def fall_back_to_cpu(exc: BaseException, log_func) -> bool:
     GPU 的函式庫載不進來：WHISPER_DEVICE 是 "auto" 時改用 CPU，回傳 True（呼叫端重新轉錄這個檔案）；
     寫死 "cuda" 時不擅自換，回傳 False（呼叫端照原本的錯誤處理）。兩種情況都會在日誌說明怎麼修。
     """
-    global _loaded_model, _force_cpu
+    global _loaded_model, _loaded_device, _force_cpu
     log_func(f"!!! Whisper 無法使用 GPU：{exc}")
     log_func("    " + gpu_fix_hint().replace("\n", "\n    "))
     if config.WHISPER_DEVICE != "auto" or _force_cpu:
@@ -74,6 +101,7 @@ def fall_back_to_cpu(exc: BaseException, log_func) -> bool:
     with _model_lock:
         _force_cpu = True
         _loaded_model = None   # 丟掉 GPU 版的模型，下次 get_model 會用 CPU 載入
+        _loaded_device = None
     log_func("    這次（以及之後的檔案）先改用 CPU 重新轉錄，速度會慢很多；裝好上面的套件後重新開啟程式就會再用 GPU。")
     return True
 

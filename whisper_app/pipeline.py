@@ -17,7 +17,9 @@ from .splitter import _ensure_min_display, merge_fragments, split_boundary_mode,
 from .srt_io import add_leading_blank, format_timestamp, is_blank_text, parse_srt, write_srt
 from .stage_timer import StageTimer
 from .timing import apply_alignment, extend_end_to_next, finalize_aligned_timing, report_alignment
-from .transcribe import build_hotwords, fall_back_to_cpu, get_model, is_gpu_library_error, looks_like_hallucination
+from .devices import gpu_memory_gb, low_vram
+from .transcribe import (build_hotwords, fall_back_to_cpu, get_model, is_gpu_library_error, looks_like_hallucination,
+                         release_gpu)
 
 
 def align_existing_srt(srt_path: str, media_path: str,
@@ -84,6 +86,9 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
         f"時間戳對齊 = {'是' if use_align else '否'}、自動拆分 = {'是' if use_split else '否'}"
         + (f"、交叉比對 = {'＋'.join(backend_label(n) for n in config.CROSS_MODELS)}" if use_cross else "")
     )
+    if low_vram():
+        gb = gpu_memory_gb()
+        log_func(f"省顯存模式{f'（顯示卡顯存 {gb:g} GB）' if gb else ''}：Whisper 轉錄完先讓出顯存，交叉比對的模型用完就結束")
 
     # 有做人聲分離時，分離佔進度條的前一段，轉錄與對齊縮進剩下的部分
     overall_progress = progress_func
@@ -156,6 +161,8 @@ def process_file(file_path: str, use_sep: bool, use_align: bool, use_split: bool
         JOBS.check()
         progress_func(0.0)
         raw, info = run_whisper()
+    if low_vram():
+        release_gpu(log_func)   # 顯存小：交叉比對、對齊（以及下一個檔案的人聲分離）要用顯存
 
     # 交叉比對：另外兩個模型再聽一次，多數決修正 Whisper 聽錯的字（要在對齊之前做，對齊才會用修正後的文字）
     cross_used = False

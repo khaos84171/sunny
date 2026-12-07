@@ -49,6 +49,15 @@ WHISPER_DEVICE = "auto"            # "auto" = 有 NVIDIA GPU 就用，沒有就�
 WHISPER_COMPUTE_TYPE = "float16"   # 用 GPU 時的計算精度
 WHISPER_CPU_COMPUTE_TYPE = "int8"  # 用 CPU 時的計算精度（CPU 不支援 float16）；large-v3 跑在 CPU 上會慢很多
 
+# === 顯存不多的顯示卡（例如 4 GB 的筆電 RTX 3050）===
+# Whisper large-v3 本身就要約 3 GB 顯存，原本會一直留在 GPU 上；顯存小的時候，交叉比對、對齊、人聲分離會擠不進去。
+# 省顯存模式會：
+#   1. Whisper 轉錄完先把模型搬到記憶體（RAM），讓出顯存給後面的步驟；下一個檔案轉錄前再搬回 GPU（只要幾秒，不用重新讀檔）
+#   2. 交叉比對的模型每次用完就結束程序，顯存完全釋放（下一個檔案要重新載入模型，會慢一點）
+#   3. Qwen3-ASR 改用 CROSS_BACKENDS["qwen3"]["low_vram_model"]（0.6B，約 1.2 GB；1.7B 的模型本身就要 3.4 GB）
+LOW_VRAM_MODE = "auto"   # "auto" = 顯示卡顯存不超過 LOW_VRAM_GB 就開啟；True／False = 強制開／關
+LOW_VRAM_GB = 6
+
 # 轉錄參數集中放這裡，要微調不用去翻 process_file
 TRANSCRIBE_OPTIONS = dict(
     language="ja",
@@ -184,7 +193,8 @@ CROSS_BACKENDS = {
     ),
     "qwen3": dict(
         label="Qwen3-ASR",
-        model="Qwen/Qwen3-ASR-1.7B",      # 顯存不夠可改成 "Qwen/Qwen3-ASR-0.6B"
+        model="Qwen/Qwen3-ASR-1.7B",
+        low_vram_model="Qwen/Qwen3-ASR-0.6B",   # 省顯存模式（LOW_VRAM_MODE）時改用這個
         python="",                         # 空字串 = 用跑這個程式的同一個 Python；裝在別的虛擬環境時填那個 python.exe 的完整路徑
         language="Japanese",
         use_hotwords=True,                 # 把勾選的 hotwords 當成提示（context）給 Qwen3-ASR，人名比較不會聽錯

@@ -27,6 +27,9 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "separation_work_dir", str(sep), raising=False)
     monkeypatch.setattr(runtime, "STARTUP_NOTES", [])
     monkeypatch.setattr(devices, "_cuda_ok", None)
+    monkeypatch.setattr(devices, "_gpu_mem_gb", "unknown")
+    monkeypatch.setattr(config, "LOW_VRAM_MODE", False)   # 測試結果不能看執行測試那台電腦的顯示卡；要測的測試自己打開
+    monkeypatch.setattr(transcribe, "_loaded_device", None)
     monkeypatch.setattr(transcribe, "_loaded_model", None)
     monkeypatch.setattr(transcribe, "_force_cpu", False)
     yield

@@ -14,6 +14,7 @@ import numpy as np
 from faster_whisper import decode_audio
 
 from . import config
+from .devices import low_vram
 from .jobs import JOBS, JobCancelled, _console_python
 from .workers import WorkerServer
 
@@ -38,6 +39,12 @@ def to_wsl_path(path: str) -> str:
     return f"/mnt/{m.group(1).lower()}/{rest}"
 
 
+def model_name(name: str) -> str:
+    """這個模型要載入哪一個權重：省顯存模式而且有設 low_vram_model 時用小的那個。"""
+    cfg = config.CROSS_BACKENDS[name]
+    return cfg["low_vram_model"] if low_vram() and cfg.get("low_vram_model") else cfg["model"]
+
+
 def worker_command(name: str) -> list[str]:
     """
     啟動某個模型的 asr_worker.py 的指令。
@@ -47,7 +54,7 @@ def worker_command(name: str) -> list[str]:
     """
     cfg = config.CROSS_BACKENDS[name]
     python = (cfg.get("python") or "").strip()
-    keep = str(config.CROSS_KEEP_ALIVE_SEC)
+    keep = "0" if low_vram() else str(config.CROSS_KEEP_ALIVE_SEC)   # 省顯存模式：用完就結束，顯存完全釋放
     if cfg.get("wsl") and _is_windows():
         python = python or "python3"
         py = "~/" + shlex.quote(python[2:]) if python.startswith("~/") else shlex.quote(python)
@@ -129,7 +136,7 @@ def run_cross_asr(audio_path: str, segments: list[dict], hotwords: list[str],
             if "decoder" in cfg:
                 options["decoder"] = cfg["decoder"]
             job_json.write_text(json.dumps({
-                "backend": name, "model_name": cfg["model"], "device": config.CROSS_DEVICE,
+                "backend": name, "model_name": model_name(name), "device": config.CROSS_DEVICE,
                 "sample_rate": config.SAMPLE_RATE, "audio_npy": str(audio_npy), "clips": spans, "options": options,
             }, ensure_ascii=False), encoding="utf-8")
             log_func(f"[交叉比對] 用 {label} 再聽一次（{len(spans)} 條）…")
