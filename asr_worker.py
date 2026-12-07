@@ -2,7 +2,11 @@
 交叉比對用的語音辨識工作程序（由 w1_1.py 自動呼叫，不需要手動執行，請跟 w1_1.py 放在同一個資料夾）。
 
 Whisper 轉錄完後，主程式把每一條字幕的那一段聲音交給這裡，用另一個獨立的辨識模型再聽一次，
-結果拿回去跟 Whisper 投票（多數決修正聽錯的字，見 whisper_app/crosscheck.py）。支援兩種模型：
+結果拿回去跟 Whisper 投票（多數決修正聽錯的字，見 whisper_app/crosscheck.py）。支援三種模型：
+    haas       Haas-ja-v1.0（Third Intelligence；github.com/third-intelligence/Haas-ASR）
+               只支援 Linux＋NVIDIA GPU。在 Windows 上由主程式透過 wsl.exe 在 WSL2 裡啟動這個檔案，
+               收到的 Windows 路徑（C:\\…）會自動換成 WSL 的路徑（/mnt/c/…）。
+               自訂詞彙（vocabulary）：主程式會把勾選的 hotwords 連同讀音傳進來。
     qwen3      Qwen3-ASR（阿里巴巴 Qwen 團隊，pip install -U qwen-asr）
                可以給「提示」（context）：主程式會把勾選的 hotwords 傳進來，人名比較不會聽錯。
     parakeet   NVIDIA Parakeet TDT-CTC 日文版（pip install -U "nemo_toolkit[asr]"）
@@ -18,14 +22,18 @@ Whisper 轉錄完後，主程式把每一條字幕的那一段聲音交給這裡
         模型載入一次就重複用；每個工作做完先把模型搬到 CPU 釋放顯存。閒置超過指定秒數自己結束；0 = 做完一個就結束。
     python asr_worker.py job.json result.json
         單次模式（手動測試用）。
-    job.json    {"backend": "qwen3" 或 "parakeet", "model_name", "device", "sample_rate", "audio_npy",
-                 "clips": [[起點秒, 終點秒], ...], "options": {"batch_size", "language", "context", "decoder"}}
+    job.json    {"backend": "haas"／"qwen3"／"parakeet", "model_name", "device", "sample_rate", "audio_npy",
+                 "clips": [[起點秒, 終點秒], ...],
+                 "options": {"batch_size", "language", "context", "decoder", "vocabulary": {寫法: [讀音, ...]}}}
     result.json {"texts": [辨識結果（聽不到任何字是 ""）, ...]}，跟 clips 一樣長
 stdout 每行一則訊息給主程式："LOG <文字>"、"PROGRESS <已完成> <總數>"、"ERROR <文字>"、"START"、"END <代碼>"
 """
 
 import json
+import os
 import queue
+import re
+import subprocess
 import sys
 import threading
 import traceback
@@ -39,6 +47,23 @@ def emit(kind: str, msg) -> None:
     print(f"{kind} {msg}", flush=True)
 
 
+def local_path(path: str) -> str:
+    """
+    在 WSL（Linux）裡收到 Windows 的路徑（C:\\Users\\…）時換成 WSL 看得到的路徑（/mnt/c/Users/…）。
+    有 wslpath 就用它（自訂了掛載位置也對），沒有就照 WSL 預設的 /mnt/<磁碟>/。其他路徑原樣回傳。
+    """
+    path = str(path)
+    if os.name == "nt" or not re.match(r"^[A-Za-z]:[\\/]", path):
+        return path
+    try:
+        out = subprocess.run(["wslpath", "-u", path], capture_output=True, text=True, timeout=10)
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return f"/mnt/{path[0].lower()}/" + path[3:].replace("\\", "/")
+
+
 def _resolve_device(device: str) -> str:
     import torch
     if device == "auto":
@@ -50,6 +75,7 @@ class _Backend:
     """一種辨識模型：載入、辨識一批聲音、搬到 CPU 讓出顯存／搬回來。"""
 
     label = ""
+    parkable = True   # 做完一個工作可以把模型搬到 CPU
 
     def __init__(self, model_name: str, device: str):
         self.requested = (type(self).__name__, model_name, device)
@@ -66,7 +92,7 @@ class _Backend:
 
     def park(self) -> None:
         """做完一個工作：模型搬到 CPU，顯存留給 Whisper／Demucs／對齊。"""
-        if not self.device.startswith("cuda"):
+        if not self.parkable or not self.device.startswith("cuda"):
             return
         import torch
         for module in self._modules():
@@ -128,7 +154,50 @@ class ParakeetBackend(_Backend):
         return [o if isinstance(o, str) else getattr(o, "text", "") for o in out]
 
 
-BACKENDS = {"qwen3": Qwen3Backend, "parakeet": ParakeetBackend}
+class HaasBackend(_Backend):
+    """
+    Haas-ja-v1.0：Parakeet-TDT 的改良版（預測網路換成 Kimi Delta Attention），只能在 Linux＋NVIDIA GPU 上跑。
+    模型不大（約 0.6B，bfloat16 約 1.2 GB 顯存），而且 NeMo 的 CUDA graph 解碼器搬來搬去不保險，所以不搬到 CPU。
+    """
+
+    label = "Haas"
+    parkable = False
+    MAX_CLIP_SEC = 28.0   # 模型訓練時的句子最長 30 秒；更長的片段用 Haas 自己的長音訊切法
+
+    def _load(self, model_name: str) -> None:
+        if not self.device.startswith("cuda"):
+            raise RuntimeError("Haas 只能用 NVIDIA GPU（CUDA）執行。在 WSL 裡執行 nvidia-smi 確認看得到顯示卡，"
+                               "並確認 WSL 裡的 PyTorch 是 CUDA 版")
+        import haas_asr
+        self.haas = haas_asr
+        self.model = haas_asr.load_model(model_name, device=self.device)
+        self._vocab_key, self._vocab = None, None
+
+    def _vocabulary(self, words: dict):
+        key = json.dumps(words, ensure_ascii=False, sort_keys=True) if words else None
+        if key != self._vocab_key:
+            self._vocab_key = key
+            self._vocab = self.haas.Vocabulary(words) if words else None
+            if words:
+                emit("LOG", f"Haas 自訂詞彙：{'、'.join(words)}")
+        return self._vocab
+
+    def transcribe(self, clips: list, sr: int, opts: dict) -> list[str]:
+        vocab = self._vocabulary(opts.get("vocabulary") or {})
+        limit = int(self.MAX_CLIP_SEC * sr)
+        short = [i for i, c in enumerate(clips) if len(c) <= limit]
+        texts = [""] * len(clips)
+        if short:
+            out = self.haas.transcribe(self.model, [clips[i] for i in short], batch_size=len(short), vocabulary=vocab)
+            for i, t in zip(short, out):
+                texts[i] = t
+        for i, c in enumerate(clips):
+            if len(c) > limit:
+                texts[i] = self.haas.transcribe_longform(self.model, c, vocabulary=vocab)
+        return texts
+
+
+BACKENDS = {"haas": HaasBackend, "qwen3": Qwen3Backend, "parakeet": ParakeetBackend}
 
 
 def cut_clips(audio: np.ndarray, sr: int, spans: list) -> list:
@@ -148,7 +217,7 @@ def cut_clips(audio: np.ndarray, sr: int, spans: list) -> list:
 
 def asr_job(backend: _Backend, job: dict) -> dict:
     sr = int(job.get("sample_rate", 16000))
-    audio = np.load(job["audio_npy"], mmap_mode="r")
+    audio = np.load(local_path(job["audio_npy"]), mmap_mode="r")
     opts = job.get("options") or {}
     clips = cut_clips(audio, sr, job["clips"])
     batch = max(1, int(opts.get("batch_size") or 8))
@@ -172,29 +241,40 @@ def _make_backend(job: dict) -> _Backend:
 
 
 def run_once(job_path: str, result_path: str) -> None:
-    with open(job_path, encoding="utf-8") as f:
+    with open(local_path(job_path), encoding="utf-8") as f:
         job = json.load(f)
     result = asr_job(_make_backend(job), job)
-    with open(result_path, "w", encoding="utf-8") as f:
+    with open(local_path(result_path), "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False)
 
 
-_INSTALL_HINT = {"qwen_asr": "qwen-asr", "nemo": "nemo_toolkit[asr]"}
+_INSTALL_HINT = {
+    "qwen_asr": 'pip install -U qwen-asr',
+    "nemo": 'pip install -U "nemo_toolkit[asr]"',
+    "haas_asr": "照 README.md「交叉比對的安裝」在 WSL 裡 git clone Haas-ASR 並執行 uv sync",
+    "fla": "照 README.md「交叉比對的安裝」在 WSL 裡 git clone Haas-ASR 並執行 uv sync",
+}
 
 
 def _missing_package_message(e: ImportError) -> str:
-    missing = (getattr(e, "name", None) or "").split(".")[0] or "qwen-asr / nemo_toolkit"
-    return f"缺少套件 {missing}（請執行 pip install -U \"{_INSTALL_HINT.get(missing, missing)}\"）"
+    missing = (getattr(e, "name", None) or "").split(".")[0] or "qwen-asr / nemo_toolkit / haas_asr"
+    hint = _INSTALL_HINT.get(missing, f"pip install -U {missing}")
+    return f"缺少套件 {missing}（目前的 Python：{sys.executable}；安裝方式：{hint}）"
 
 
 def serve(idle_sec: float) -> None:
     """常駐模式：從 stdin 一行一個工作，模型只載入一次；idle_sec <= 0 表示做完一個就結束。"""
     lines: queue.Queue = queue.Queue()
+    busy = threading.Event()
 
     def read_stdin() -> None:
         for line in sys.stdin:
             lines.put(line)
-        lines.put(None)  # stdin 被關掉了：主程式不需要我了
+        # stdin 被關掉了：主程式不需要我了（取消、關閉視窗）。正在做的工作也不用做完：
+        # 在 WSL 裡跑時，主程式停掉的是 wsl.exe，Linux 這邊的程序要靠這裡自己結束，不然會一直佔著 GPU
+        if busy.is_set():
+            os._exit(3)
+        lines.put(None)
 
     threading.Thread(target=read_stdin, daemon=True).start()
     backend = None
@@ -210,9 +290,10 @@ def serve(idle_sec: float) -> None:
         if not line.strip():
             continue
         request = json.loads(line)
+        busy.set()
         emit("START", "")
         try:
-            with open(request["job"], encoding="utf-8") as f:
+            with open(local_path(request["job"]), encoding="utf-8") as f:
                 job = json.load(f)
             cls = BACKENDS.get(job.get("backend"))
             key = (cls.__name__ if cls else None, job["model_name"], job.get("device", "auto"))
@@ -222,7 +303,7 @@ def serve(idle_sec: float) -> None:
                 backend = None  # 先放掉舊的再載入新的
                 backend = _make_backend(job)
             result = asr_job(backend, job)
-            with open(request["result"], "w", encoding="utf-8") as f:
+            with open(local_path(request["result"]), "w", encoding="utf-8") as f:
                 json.dump(result, f, ensure_ascii=False)
             backend.park()
         except ImportError as e:
@@ -237,6 +318,7 @@ def serve(idle_sec: float) -> None:
             emit("ERROR", f"{type(e).__name__}: {e}")
             emit("END", 1)
             sys.exit(1)  # 出錯之後模型狀態不可信（例如顯存不足），結束讓主程式下次重開
+        busy.clear()
         emit("END", 0)
         if idle_sec <= 0:
             return

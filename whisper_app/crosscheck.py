@@ -1,5 +1,5 @@
 """
-多模型交叉比對:Whisper 跟 Qwen3-ASR、Parakeet 的辨識結果逐段比較，多數決修正 Whisper 聽錯的字（ROVER）。
+多模型交叉比對:Whisper 跟 Haas、Qwen3-ASR（或 Parakeet）的辨識結果逐段比較，多數決修正 Whisper 聽錯的字（ROVER）。
 
 做法（每一條字幕各自做）：
     1. 把三個結果轉成「比較用的字串」：去掉標點與空白、全形半形統一、片假名當平假名、漢數字當阿拉伯數字，
@@ -185,7 +185,9 @@ def vote(primary: str, others: dict[str, str | None], protect=()) -> tuple[list[
         winner, votes = max(((k, c) for k, c in counts.items() if k != a_key), key=lambda kc: kc[1], default=(None, 0))
         if winner is not None and votes >= config.CROSS_MIN_VOTES and votes > counts[a_key]:
             voters = [name for name, r in regions.items() if r[0] == winner]
-            new_text = regions[voters[0]][1]
+            # 寫法一樣（比較用的字串相同）的幾個模型裡，照 CROSS_MODELS 的順序挑；但有大寫的優先
+            # （Haas 只寫小寫：「GameKnack」不要被換成「gameknack」）
+            new_text = max((regions[v][1] for v in voters), key=lambda t: any(c.isupper() for c in t))
             if a_key:
                 start, end = a_pos[prev + 1], a_pos[nxt - 1] + 1
             else:  # 插入：放在前一個字後面（標點前面）

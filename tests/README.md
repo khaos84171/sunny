@@ -33,6 +33,7 @@ python -m pytest tests
 | `test_accuracy_e2e.py` | 端到端：合成音訊 → 真的 worker 子程序（假模型照劇本放帶偏差的 CTC 尖峰）→ SRT → 跟標準答案比誤差，比較「只用 CTC」與「聲音微調」 |
 | `test_evaluate.py` | 評估工具 `python -m whisper_app.evaluate`：配對、誤差統計、K 折交叉驗證、建議設定值、命令列 |
 | `test_crosscheck.py` | 多模型交叉比對的投票規則：兩個模型一致才改、開頭結尾不增刪、語助詞／同音異字／漢字與假名／hotwords 不改、差太多只列出來；修改套用到詞（時間不變）；日誌與「其他模型都聽不到」的處理 |
+| `test_haas.py` | 交叉比對裡的 Haas：真的 `asr_worker.py` 配假的 `haas_asr`（自訂詞彙與讀音、不搬到 CPU、沒有 GPU／沒裝時不影響 Qwen3-ASR、超過 28 秒用長音訊模式）；Windows 上經由 WSL 啟動的指令與路徑換算；取消時 WSL 裡的程序自己結束；投票保留大寫 |
 | `test_cross_asr.py` | 交叉比對的模型呼叫：真的 `asr_worker.py` 子程序配假的 `qwen_asr`／`nemo`（`ml_stubs/`，照劇本回答），程序重用、顯存搬移、提示詞、某個模型沒裝時不影響其他的；`process_file` 裡的修正、檔名、進度與失敗時照常輸出 |
 | `test_aligner.py` | 主程式這一側的對齊程序管理（重用、逾時、取消、出錯、重試） |
 | `test_runtime.py` | log 輪替（含開檔失敗的半成品被回收時不出錯）、輸出資料夾與備用位置（以及 `.gitignore` 有擋住備用資料夾）、啟動失敗的訊息框 |

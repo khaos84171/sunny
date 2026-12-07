@@ -1,8 +1,11 @@
-"""交叉比對的主程式這一側:把每條字幕的那段聲音交給 asr_worker.py（Qwen3-ASR、Parakeet）再聽一次，收回辨識結果。"""
+"""交叉比對的主程式這一側:把每條字幕的那段聲音交給 asr_worker.py（Haas、Qwen3-ASR、Parakeet）再聽一次，收回辨識結果。"""
 
 from __future__ import annotations
 
 import json
+import os
+import re
+import shlex
 import tempfile
 import time
 from pathlib import Path
@@ -22,11 +25,46 @@ def backend_label(name: str) -> str:
     return (config.CROSS_BACKENDS.get(name) or {}).get("label", name)
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def to_wsl_path(path: str) -> str:
+    """Windows 路徑 → WSL 裡看到的路徑（D:\\桌面\\a.py → /mnt/d/桌面/a.py，WSL 預設的掛載方式）。"""
+    m = re.match(r"^([A-Za-z]):[\\/]*(.*)$", str(path))
+    if not m:
+        return str(path).replace("\\", "/")
+    rest = m.group(2).replace("\\", "/")
+    return f"/mnt/{m.group(1).lower()}/{rest}"
+
+
+def worker_command(name: str) -> list[str]:
+    """
+    啟動某個模型的 asr_worker.py 的指令。
+    一般：[python, asr_worker.py, --serve, 秒數]（python 沒填就用跑這個程式的同一個 Python）。
+    wsl=True 而且在 Windows 上（Haas 只支援 Linux）：透過 wsl.exe 在 WSL2 裡用 Linux 的 Python 跑，
+    asr_worker.py 的路徑換成 /mnt/<磁碟>/…；python 可以用 ~ 開頭（WSL 裡的家目錄）。
+    """
+    cfg = config.CROSS_BACKENDS[name]
+    python = (cfg.get("python") or "").strip()
+    keep = str(config.CROSS_KEEP_ALIVE_SEC)
+    if cfg.get("wsl") and _is_windows():
+        python = python or "python3"
+        py = "~/" + shlex.quote(python[2:]) if python.startswith("~/") else shlex.quote(python)
+        script = shlex.quote(to_wsl_path(str(config.ASR_WORKER)))
+        distro = (cfg.get("wsl_distro") or "").strip()
+        return (["wsl.exe"] + (["-d", distro] if distro else [])
+                + ["--", "bash", "-lc",
+                   f"exec env PYTHONIOENCODING=utf-8 PYTHONUTF8=1 PYTHONUNBUFFERED=1 {py} {script} --serve {keep}"])
+    if python.startswith("~"):
+        python = os.path.expanduser(python)
+    return [python or _console_python(), str(config.ASR_WORKER), "--serve", keep]
+
+
 def _server(name: str) -> WorkerServer:
     if name not in SERVERS:
         def command() -> list[str]:
-            python = (config.CROSS_BACKENDS[name].get("python") or "").strip() or _console_python()
-            return [python, str(config.ASR_WORKER), "--serve", str(config.CROSS_KEEP_ALIVE_SEC)]
+            return worker_command(name)
         label = backend_label(name)
         SERVERS[name] = WorkerServer(f"交叉比對:{label}", f" {label} 程序", command)
     return SERVERS[name]
@@ -86,7 +124,8 @@ def run_cross_asr(audio_path: str, segments: list[dict], hotwords: list[str],
             if cfg.get("language"):
                 options["language"] = cfg["language"]
             if cfg.get("use_hotwords") and hotwords:
-                options["context"] = "、".join(hotwords)
+                options["context"] = "、".join(hotwords)                      # Qwen3-ASR：提示文字
+                options["vocabulary"] = {w: list(config.HOTWORD_READINGS.get(w, [])) for w in hotwords}  # Haas：自訂詞彙＋讀音
             if "decoder" in cfg:
                 options["decoder"] = cfg["decoder"]
             job_json.write_text(json.dumps({

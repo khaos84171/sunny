@@ -244,7 +244,8 @@ class App:
         self.use_cross_var = tk.BooleanVar(value=bool(self._settings.get("use_cross", False)))
         for var, text in [
             (self.use_sep_var, "先用 Demucs 分離人聲"),
-            (self.use_cross_var, "用 Qwen3-ASR＋Parakeet 交叉比對，修正聽錯的字"),
+            (self.use_cross_var, "用 " + "＋".join(config.CROSS_BACKENDS.get(m, {}).get("label", m) for m in config.CROSS_MODELS)
+             + " 交叉比對，修正聽錯的字"),
             (self.use_align_var, "用 wav2vec2 強制對齊，校正時間戳"),
             (self.use_split_var, "自動拆分塞了好幾句的字幕"),
             (self.add_blank_var, "開頭加一條空白字幕（方便剪輯軟體對軸）"),

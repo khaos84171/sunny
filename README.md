@@ -19,7 +19,7 @@
 | 幻覺過濾 | 靜音或背景音樂上 Whisper 編出來的固定片語（例如「ご視聴ありがとうございました」）會被略過，每一筆都寫在日誌。只有在無語音機率高或信心低時才過濾，真的有人說這句話時不會誤刪。 |
 | Hotwords | 依實際出場人物勾選人名與關鍵字當作提示（塞太多反而干擾辨識）。用「、」串接並加「。」，讓 Whisper 比較願意輸出日文標點。 |
 | 人聲分離 | 用 Demucs（htdemucs）在獨立程序裡跑，不跳黑色視窗，進度顯示在進度條。結果快取在暫存資料夾，同一個檔案（大小與修改時間沒變）再處理時直接重用；中斷留下的殘檔不會被當成已完成。 |
-| 交叉比對 | 每條字幕的聲音再交給 Qwen3-ASR 與 NVIDIA Parakeet 各聽一次，三方逐段投票：另外兩個模型寫法一致、且跟 Whisper 不同時，改成它們的寫法（2 票勝 1 票）。標點、語助詞、讀音相同的不同寫法、勾選的 hotwords、字幕開頭結尾多一個字少一個字都不改。兩個模型都聽不到任何字的字幕列為可能是幻覺。只有一個模型可用時只列出差異、不修正。輸出檔名多 `_cross`。 |
+| 交叉比對 | 每條字幕的聲音再交給 Haas-ja-v1.0 與 Qwen3-ASR 各聽一次（跟 Whisper 是三種不同架構），三方逐段投票：另外兩個模型寫法一致、且跟 Whisper 不同時，改成它們的寫法（2 票勝 1 票）。標點、語助詞、讀音相同的不同寫法、勾選的 hotwords、字幕開頭結尾多一個字少一個字都不改。兩個模型都聽不到任何字的字幕列為可能是幻覺。只有一個模型可用時只列出差異、不修正。輸出檔名多 `_cross`。 |
 | 時間戳對齊 | 用日文 wav2vec2 做 CTC 強制對齊，把每條字幕的起訖校正到實際開口／收尾的位置。分兩輪：第一輪在 Whisper 時間附近窄範圍找，只有看起來失敗的句子才在第二輪擴大範圍重找。不在字表的字（罕見漢字、英文、數字）用萬用字元佔位，平假名與片假名互相替代。信心低或位移大的字幕列在日誌，建議人工檢查。 |
 | 聲音能量微調 | 對齊後再用聲音能量（獨立於文字與模型）找「靜音→有聲」「有聲→靜音」的位置，把詞的起訖貼過去；同時當作交叉驗證，處理完在日誌統計一致率。背景太吵或連續語音時維持 CTC 的時間，不亂動。 |
 | 自動拆分 | 把塞了好幾句的字幕依「句尾標點 → 詞間停頓 → 長度上限」拆開。有裝 janome 時用日文斷詞判斷，不會把「熊本」切成「熊／本」；不會切出只有助詞的碎片，右括號與引號跟著前一條。有對齊時用 wav2vec2 的詞時間判斷停頓，沒對齊時用 Whisper 的詞時間。 |
@@ -62,7 +62,11 @@
 
 ```
 pip install tkinterdnd2 faster-whisper transformers torch numpy demucs janome
+pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
 ```
+
+第二行是 Whisper 用 GPU 需要的 CUDA 12 函式庫（沒裝會出現 `cublas64_12.dll is not found`，程式會自動改用 CPU）。
+`torch` 要裝 CUDA 版（到 pytorch.org 選自己的 CUDA 版本複製指令），否則對齊與人聲分離只能用 CPU。
 
 | 套件 | 用途 | 沒裝的話 |
 |---|---|---|
@@ -70,12 +74,56 @@ pip install tkinterdnd2 faster-whisper transformers torch numpy demucs janome
 | `transformers`、`torch`、`numpy` | 時間戳對齊 | 會自動略過對齊 |
 | `demucs` | 人聲分離 | 勾選人聲分離時會報錯並提示安裝 |
 | `janome` | 日文斷詞，讓拆分只在詞與詞之間切 | 改用比較粗略的判斷規則 |
-| `qwen-asr` | 交叉比對（Qwen3-ASR，模型約 4.7 GB） | 可只用另一個模型，但只做比對不修正 |
-| `nemo_toolkit[asr]` | 交叉比對（Parakeet，模型約 2.5 GB；NeMo 在 Windows 上比較難裝） | 同上 |
+| `nvidia-cublas-cu12`、`nvidia-cudnn-cu12` | Whisper 用 GPU | 自動改用 CPU（慢很多） |
+| `qwen-asr` | 交叉比對（Qwen3-ASR，模型約 4.7 GB） | 只剩一個模型時只做比對不修正 |
+| Haas（裝在 WSL2，見下方） | 交叉比對（Haas-ja-v1.0，模型約 1.2 GB） | 同上 |
 
 - 對齊模型（約 1.2 GB）與交叉比對模型第一次使用時會自動從 Hugging Face 下載。
-- 交叉比對的兩個模型套件版本可能互相衝突，可以裝在不同的虛擬環境，並在 `whisper_app/config.py` 的 `CROSS_BACKENDS` 為各自指定 `python.exe`。
-- 建議使用 NVIDIA GPU；沒有的話所有模型都會改用 CPU，速度慢很多。
+- 建議使用 NVIDIA GPU；沒有的話 Whisper、對齊、人聲分離、Qwen3-ASR 會改用 CPU（慢很多），Haas 則無法使用。
+
+### 交叉比對的安裝
+
+交叉比對預設用 **Haas-ja-v1.0** 和 **Qwen3-ASR-1.7B** 兩個模型投票（`whisper_app/config.py` 的 `CROSS_MODELS`）。
+
+**Qwen3-ASR**（Windows，裝在跑這個程式的同一個 Python）：
+
+```
+pip install -U qwen-asr
+```
+
+`qwen-asr` 會把 `transformers` 換成它指定的版本（4.57.6，對齊用的 wav2vec2 也能用）。跟其他套件衝突時，
+可以另外建一個虛擬環境裝 CUDA 版 `torch` 與 `qwen-asr`，在 `CROSS_BACKENDS["qwen3"]["python"]` 填那個環境的 `python.exe`。
+
+**Haas**（只支援 Linux＋NVIDIA GPU，Windows 上要裝在 WSL2 裡；程式會自動透過 `wsl.exe` 呼叫它）：
+
+1. 以系統管理員開 PowerShell，安裝 WSL2 與 Ubuntu，裝完重新開機：
+   ```
+   wsl --install -d Ubuntu-24.04
+   ```
+2. Windows 這邊的 NVIDIA 驅動程式更新到最新版（WSL 直接用 Windows 的驅動，**不要**在 WSL 裡另外裝 Linux 版驅動）。
+   打開 Ubuntu，執行 `nvidia-smi`，看得到顯示卡才繼續。
+3. 在 Ubuntu 裡安裝編譯工具（Haas 用的 Triton 執行時要編譯一小段程式）和 uv：
+   ```
+   sudo apt update && sudo apt install -y git build-essential python3-dev
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+   source ~/.bashrc
+   ```
+4. 下載 Haas 並安裝（照官方鎖定的套件版本）：
+   ```
+   cd ~ && git clone https://github.com/third-intelligence/Haas-ASR.git
+   cd Haas-ASR && uv sync
+   ```
+5. 確認能載入模型（第一次會下載約 1.2 GB）：
+   ```
+   uv run python -c "import haas_asr; haas_asr.load_model('third-intelligence/Haas-ja-v1.0'); print('OK')"
+   ```
+
+照這個步驟裝，`config.py` 不用改（預設就是 `~/Haas-ASR/.venv/bin/python`）。Ubuntu 不是 WSL 的預設發行版時，
+在 `CROSS_BACKENDS["haas"]["wsl_distro"]` 填它的名稱（`wsl -l -v` 看得到）。
+勾選的 hotwords 會變成 Haas 的自訂詞彙；漢字的詞要在 `HOTWORD_READINGS` 補上讀音才有效果。
+
+**Parakeet**（可選）：`pip install -U "nemo_toolkit[asr]"`，再把 `"parakeet"` 加進 `CROSS_MODELS`。
+Haas 就是從 Parakeet 改良來的，兩個一起投票容易錯在同一個地方，所以預設不用。
 
 ## 使用方式
 
@@ -110,7 +158,7 @@ pip install tkinterdnd2 faster-whisper transformers torch numpy demucs janome
 w1_1.py                入口（雙擊 .vbs 或 python w1_1.py 都從這裡開始）
 字幕產生器.vbs          雙擊啟動器
 align_worker.py        時間戳對齊的獨立程序（常駐，模型只載入一次）
-asr_worker.py          交叉比對用的 Qwen3-ASR／Parakeet 獨立程序
+asr_worker.py          交叉比對用的 Haas／Qwen3-ASR／Parakeet 獨立程序（Haas 在 WSL2 裡執行）
 whisper_app/           程式本體
   config.py              所有可調整的設定
   gui.py                 介面（拖放、佇列、取消、日誌）
@@ -140,6 +188,7 @@ PyTorch 和 faster-whisper 各自帶一份小版本不同的 cuDNN 9，放在同
 - **看不到錯誤訊息**：用雙擊啟動時沒有終端機，所有錯誤都寫進腳本資料夾的 `whisper_app.log`（超過 2 MB 會換檔，只留最近 3 份舊的；資料夾不能寫入時改放系統暫存資料夾）。啟動失敗也會跳出訊息框。
 - **缺套件**：訊息框會顯示目前使用的 Python 路徑與該用哪個 Python 安裝。電腦上有好幾個 Python 時，請用同一個。
 - **`Library cublas64_12.dll is not found or cannot be loaded`（或找不到 `cudnn_ops64_9.dll`）**：GPU 版 Whisper 需要 CUDA 12 的 cuBLAS 與 cuDNN 9，用「日誌第一行顯示的那個 Python」安裝 `python -m pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"`，重新開啟程式就會自動找到。在那之前程式會自動改用 CPU 轉錄（慢很多），不會整個失敗。電腦上有好幾個 Python 時，可以在 `.vbs` 開頭的 `PYTHONW_PATH` 指定要用哪一個。
+- **交叉比對日誌出現「Haas 失敗」**：訊息會說缺什麼。常見的是 WSL 沒裝好（在 PowerShell 執行 `wsl -l -v` 確認）、WSL 裡 `nvidia-smi` 看不到顯示卡、或 `~/Haas-ASR` 沒有照上面的步驟裝。Haas 失敗時只剩 Qwen3-ASR，這次只列出差異、不修正。
 - **Demucs 失敗並提到 CPU 版 PyTorch**：把 `SEPARATION_DEVICE` 改成 `"cpu"`，或安裝 CUDA 版 PyTorch。
 - **字幕時間跟影片對不起來**：確認選的是同一部影片。字幕若是剪輯軟體匯出且時間軸起點不是整數小時（例如從 00:59:50 開始），需要先平移到從 0 開始再對齊。
 - **手動改過的字幕被重跑的結果取代了**：看輸出資料夾裡 `檔名.srt.<時間>.bak`，那是被取代之前的版本，把 `.bak` 拿掉就能還原。

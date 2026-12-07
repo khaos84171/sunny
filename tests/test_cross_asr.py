@@ -1,4 +1,4 @@
-"""交叉比對的模型呼叫：透過真的 asr_worker.py 子程序（配假的 qwen_asr / nemo）跑，涵蓋結果回收、提示詞、
+"""交叉比對的模型呼叫：透過真的 asr_worker.py 子程序（配假的 qwen_asr / nemo；Haas 在 test_haas.py）跑，涵蓋結果回收、提示詞、
 程序重用、顯存搬移、某個模型沒裝時不影響其他的；以及 process_file 裡的交叉比對（修正、檔名、進度、失敗時照常輸出）。"""
 import json
 import os
@@ -40,6 +40,7 @@ def workers(monkeypatch, tmp_path):
     monkeypatch.setenv("FAKE_ASR_SCRIPT", str(script))
     monkeypatch.setattr(cross_asr, "decode_audio", lambda path, sampling_rate=16000: make_audio())
     monkeypatch.setattr(config, "CROSS_KEEP_ALIVE_SEC", 60)
+    monkeypatch.setattr(config, "CROSS_MODELS", ["qwen3", "parakeet"])   # Haas 的測試在 test_haas.py
 
     class W:
         log = tmp_path / "model.log"
@@ -171,7 +172,7 @@ def test_cross_check_fixes_the_text_before_alignment(cross_stub):
     assert cross_stub.aligned[0][0] == ("今日は電気", ["今日は", "電気"])            # 對齊用的是修正後的文字與詞
     assert prog == sorted(prog) and prog[-1] == 1.0
     assert prog[:4] == [0.13, 0.325, 0.725, 0.8]                                 # 轉錄 65% → 交叉比對 15% → 對齊 20%
-    assert any("交叉比對 = Qwen3-ASR＋Parakeet" in x for x in logs)
+    assert any("交叉比對 = Haas＋Qwen3-ASR" in x for x in logs)
 
 
 def test_timing_report_includes_the_cross_check_stage(cross_stub):

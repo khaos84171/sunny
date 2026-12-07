@@ -101,6 +101,15 @@ HOTWORD_COMMON_CANDIDATES = [
     "クイズ", "クイズノック", "クイズ王", "東大", "誤答", "正解", "押し", "早押し", "ボタン", "GameKnack", "学ぼう",
 ]
 
+# hotwords 的讀音（交叉比對的 Haas 用：它是看讀音加強辨識的，漢字的人名沒給讀音效果有限）。
+# 新增漢字的候選詞時，記得在這裡補上讀音（平假名或片假名，可以有好幾個）；只有假名的詞不用填。
+HOTWORD_READINGS = {
+    "伊沢": ["いざわ"], "福良": ["ふくら"], "河村": ["かわむら"], "須貝": ["すがい"], "niceguy須貝": ["ないすがいすがい"],
+    "山本": ["やまもと"], "鶴崎": ["つるさき"], "東モン": ["あずまもん"], "東ゴン": ["あずまごん"], "乾": ["いぬい"],
+    "川上": ["かわかみ"], "東大": ["とうだい"], "誤答": ["ごとう"], "正解": ["せいかい"], "早押し": ["はやおし"],
+    "押し": ["おし"], "クイズ王": ["くいずおう"], "GameKnack": ["げーむなっく"], "学ぼう": ["まなぼう"],
+}
+
 # === 時間戳對齊（wav2vec2 CTC 強制對齊）設定 ===
 # Whisper 的片段時間常常會早開始／晚結束，或整句偏移 0.5～1 秒。
 # 這裡用日文 wav2vec2 聲學模型，把 Whisper 已經辨識出的文字「對」回音訊上，
@@ -141,7 +150,7 @@ ALIGN_REFINE_THRESHOLD = 0.30    # 多大聲才算「有聲音」：在背景到
                                  # 調大 = 保守（只認明顯的聲音，起點會比較晚、終點比較早，不容易把呼吸聲當成開頭）；調小 = 敏感
 ALIGN_AGREE_SEC = 0.04           # CTC 與聲音的差距不超過這麼多秒，統計時算「一致」
 
-# === 多模型交叉比對（Qwen3-ASR ＋ NVIDIA Parakeet 修正 Whisper 聽錯的字）===
+# === 多模型交叉比對（Haas ＋ Qwen3-ASR 修正 Whisper 聽錯的字）===
 # 視窗上勾選「交叉比對」時，Whisper 轉錄完後，把每一條字幕的那一段聲音再交給另外兩個獨立的辨識模型各聽一次，
 # 三個結果逐段比較（ROVER 多數決）：
 #   ・三個模型都一樣的地方 → 當作錨點，不動
@@ -152,12 +161,27 @@ ALIGN_AGREE_SEC = 0.04           # CTC 與聲音的差距不超過這麼多秒�
 # 字幕開頭／結尾的「多一個字、少一個字」不改：那常常只是切出來的聲音多包到或少包到前後句的一點點。
 # 另外兩個模型都聽不到任何字的字幕（多半是 Whisper 在靜音或音樂上編出來的）會列為建議檢查。
 #
-# 需要另外安裝（各自有自己的 PyTorch 相依套件，裝不起來時可以用獨立的虛擬環境，見下面 *_PYTHON）：
-#   Qwen3-ASR：pip install -U qwen-asr                      （模型約 4.7 GB，第一次使用自動從 Hugging Face 下載）
-#   Parakeet ：pip install -U "nemo_toolkit[asr]"           （模型約 2.5 GB；NeMo 在 Windows 上比較難裝，可以只用 Qwen3-ASR）
+# 預設用 Haas-ja-v1.0（Third Intelligence，日文公開模型裡最準）和 Qwen3-ASR-1.7B：
+# 跟 Whisper 是三種不同的架構，聽錯的地方比較不會一樣，投票才有意義。
+# （Parakeet 也還能用，但 Haas 就是從 Parakeet 改良來的，兩個一起投票容易錯在同一個地方，所以預設不放。）
+#
+# 需要另外安裝（安裝步驟見 README.md「交叉比對的安裝」）：
+#   Haas     ：只支援 Linux＋NVIDIA GPU。在 Windows 上要裝在 WSL2 裡（wsl=True），程式會自動透過 wsl.exe 呼叫它。
+#   Qwen3-ASR：pip install -U qwen-asr（Windows 直接裝在跑這個程式的 Python 就可以）
 # 只有一個模型能用時，只做比對、列出差異（兩票對一票才算多數，一票對一票不改）。
-CROSS_MODELS = ["qwen3", "parakeet"]      # 要用哪些模型（名稱見下面 CROSS_BACKENDS）；拿掉其中一個就只做比對不修正
+CROSS_MODELS = ["haas", "qwen3"]          # 要用哪些模型（名稱見下面 CROSS_BACKENDS），排前面的寫法優先；拿掉其中一個就只做比對不修正
 CROSS_BACKENDS = {
+    "haas": dict(
+        label="Haas",
+        model="third-intelligence/Haas-ja-v1.0",
+        # Haas 不支援 Windows：wsl=True 時用 WSL2 裡的 Linux 跑，python 填 WSL 裡的 Python 路徑
+        # （照 README 的步驟裝，就是下面這個預設值；~ 代表 WSL 裡的家目錄）。在 Linux 上執行這個程式時 wsl 會被忽略。
+        wsl=True,
+        wsl_distro="",                     # 空字串 = WSL 的預設發行版；裝在別的發行版時填名稱（例如 "Ubuntu-24.04"）
+        python="~/Haas-ASR/.venv/bin/python",
+        use_hotwords=True,                 # 勾選的 hotwords 加進 Haas 的自訂詞彙（讀音在 HOTWORD_READINGS）
+        batch_size=16,
+    ),
     "qwen3": dict(
         label="Qwen3-ASR",
         model="Qwen/Qwen3-ASR-1.7B",      # 顯存不夠可改成 "Qwen/Qwen3-ASR-0.6B"
