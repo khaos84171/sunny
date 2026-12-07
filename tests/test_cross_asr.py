@@ -65,6 +65,8 @@ def test_both_models_hear_every_subtitle(workers):
                     {"qwen3": "", "parakeet": ""}]                                   # 劇本沒寫 = 聽不到任何字
     assert prog[-1] == 1.0 and prog == sorted(prog)
     assert any("啟動 Qwen3-ASR 程序" in x for x in logs) and any("啟動 Parakeet 程序" in x for x in logs)
+    assert any("[交叉比對:Qwen3-ASR] 開始辨識 3 條" in x for x in logs)                  # 辨識中也看得到進度
+    assert any("[交叉比對:Qwen3-ASR] 辨識完成 3/3 條" in x for x in logs)
     log = workers.model_log()
     assert "load qwen Qwen/Qwen3-ASR-1.7B cpu float32" in log and "load parakeet nvidia/parakeet-tdt_ctc-0.6b-ja cpu" in log
     assert "context='伊沢拓司' language='Japanese'" in log                         # hotwords 當成 Qwen3-ASR 的提示

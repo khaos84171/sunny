@@ -189,3 +189,10 @@ def test_agreeing_voters_keep_the_capitalised_spelling():
     """Haas 只寫小寫：兩個模型寫法一樣時，用有大寫的那個（「gameknack」不要蓋掉「GameKnack」）。"""
     edits, _ = crosscheck.vote("今日はQuizの動画", {"haas": "今日はknockの動画", "qwen3": "今日はKnockの動画"})
     assert crosscheck.apply_edits("今日はQuizの動画", edits) == "今日はKnockの動画"
+
+
+def test_status_line_shows_count_time_left_and_the_latest_text(worker_mod):
+    assert worker_mod.status_line(40, 120, 30.0, "今日は電気") == "辨識中 40/120 條（33%），預計還要 1 分 0 秒｜最新：「今日は電気」"
+    assert worker_mod.status_line(120, 120, 95.0, "") == "辨識完成 120/120 條，花了 1 分 35 秒"
+    assert worker_mod.status_line(1, 2, 1.0, "あ" * 40).endswith("「" + "あ" * 30 + "…」")
+

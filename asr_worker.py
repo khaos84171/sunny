@@ -36,11 +36,13 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import traceback
 
 import numpy as np
 
 MIN_CLIP_SEC = 0.3   # 太短的片段前後補靜音到這個長度（模型對極短的輸入常常什麼都不輸出）
+STATUS_EVERY_SEC = 3.0   # 辨識中每隔多久在日誌報一次進度（條數、預計剩下的時間、最新聽到的內容）
 
 
 def emit(kind: str, msg) -> None:
@@ -222,15 +224,41 @@ def asr_job(backend: _Backend, job: dict) -> dict:
     clips = cut_clips(audio, sr, job["clips"])
     batch = max(1, int(opts.get("batch_size") or 8))
     texts: list = []
-    emit("PROGRESS", f"0 {len(clips)}")
-    for i in range(0, len(clips), batch):
+    total = len(clips)
+    emit("PROGRESS", f"0 {total}")
+    emit("LOG", f"開始辨識 {total} 條字幕的聲音…")
+    t0 = last_status = time.time()
+    for i in range(0, total, batch):
         chunk = clips[i:i + batch]
         out = backend.transcribe(chunk, sr, opts)
         if len(out) != len(chunk):
             raise RuntimeError(f"辨識結果數量不符（送出 {len(chunk)} 段，收到 {len(out)} 段）")
         texts.extend((t or "").strip() for t in out)
-        emit("PROGRESS", f"{len(texts)} {len(clips)}")
+        emit("PROGRESS", f"{len(texts)} {total}")
+        now = time.time()
+        if len(texts) == total or now - last_status >= STATUS_EVERY_SEC:
+            last_status = now
+            emit("LOG", status_line(len(texts), total, now - t0, texts[-1]))
     return {"texts": texts}
+
+
+def _fmt_sec(sec: float) -> str:
+    sec = int(round(sec))
+    return f"{sec // 60} 分 {sec % 60} 秒" if sec >= 60 else f"{sec} 秒"
+
+
+def status_line(done: int, total: int, elapsed: float, latest: str) -> str:
+    """「辨識中 40/120 條（33%），預計還要 1 分 20 秒｜最新：「…」」；做完時改成花了多久。"""
+    pct = int(100 * done / max(total, 1))
+    if done < total:
+        timing = f"，預計還要 {_fmt_sec(elapsed / max(done, 1) * (total - done))}"
+        head = f"辨識中 {done}/{total} 條（{pct}%）"
+    else:
+        timing = f"，花了 {_fmt_sec(elapsed)}"
+        head = f"辨識完成 {done}/{total} 條"
+    latest = latest.replace("\n", " ")
+    shown = (latest[:30] + "…") if len(latest) > 30 else latest
+    return head + timing + (f"｜最新：「{shown}」" if shown else "")
 
 
 def _make_backend(job: dict) -> _Backend:
