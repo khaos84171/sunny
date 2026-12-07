@@ -11,6 +11,9 @@ check_installed("qwen", "qwen_asr")
 class Qwen3ASRModel:
     @classmethod
     def from_pretrained(cls, name, dtype=None, device_map=None, **kwargs):
+        if os.environ.get("FAKE_ASR_TOUCH_STDIN"):
+            # 像某些 DLL 載入時那樣去碰 stdin：如果 stdin 還是送工作進來的管線，這裡會一直等下去
+            log(f"stdin read {os.read(0, 1)!r}")
         if os.environ.get("FAKE_ASR_LOAD_DELAY"):
             time.sleep(float(os.environ["FAKE_ASR_LOAD_DELAY"]))
         log(f"load qwen {name} {device_map} {dtype}")

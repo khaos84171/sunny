@@ -69,6 +69,7 @@ stdout 每行一則訊息給主程式：
 """
 
 import json
+import os
 import queue
 import sys
 import threading
@@ -83,6 +84,30 @@ LOOKAHEAD_TOKENS = 10   # 第二輪分批時，預看下一句開頭幾個字當
 
 def emit(kind: str, msg) -> None:
     print(f"{kind} {msg}", flush=True)
+
+
+def take_job_pipe():
+    """
+    把「主程式送工作進來的管線」（stdin）留給自己讀，程序自己的 stdin 改指向 NUL。
+
+    為什麼：Windows 上，一個執行緒在等管線的輸入時，別的執行緒對同一個管線做「查詢檔案類型」之類的動作會一直等到
+    有輸入為止。載入某些套件（例如 qwen-asr 用到的 nagisa／DyNet；這個程序目前沒遇到，同樣防著）時，它們的 DLL 自帶的 C 執行環境
+    一初始化就會去查 stdin——工作已經送進來了、不會再有下一行，於是整個載入永遠停住，什麼訊息都沒有。
+    讀工作改用一個私有的複本（不會被子程序繼承），stdin 換成 NUL 之後，就沒有人會去碰那條正在等的管線。
+    """
+    reader = open(os.dup(sys.stdin.fileno()), "r", encoding="utf-8", errors="replace")
+    try:
+        nul = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(nul, 0)
+        os.close(nul)
+        sys.stdin = open(os.devnull, "r")
+        if os.name == "nt":
+            import ctypes
+            import msvcrt
+            ctypes.windll.kernel32.SetStdHandle(-10, msvcrt.get_osfhandle(0))   # STD_INPUT_HANDLE
+    except Exception:
+        pass   # 換不掉也照常工作（只是少了這層保護）
+    return reader
 
 
 # =========================================================
@@ -707,8 +732,10 @@ def serve(idle_sec: float) -> None:
     """常駐模式：從 stdin 一行一個工作，模型只載入一次；idle_sec <= 0 表示做完一個就結束。"""
     lines: queue.Queue = queue.Queue()
 
+    jobs_in = take_job_pipe()
+
     def read_stdin() -> None:
-        for line in sys.stdin:
+        for line in jobs_in:
             lines.put(line)
         lines.put(None)  # stdin 被關掉了：主程式不需要我了
 

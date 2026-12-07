@@ -113,6 +113,25 @@ def test_slow_model_loading_shows_each_step_and_keeps_saying_it_is_still_loading
     assert "snapshot_download Qwen/Qwen3-ASR-1.7B" in workers.model_log()
 
 
+def test_loading_a_model_that_touches_stdin_does_not_hang(workers, monkeypatch):
+    """qwen-asr 的 DLL 載入時會碰 stdin；送工作的管線不能是 stdin，不然 Windows 上會永遠等下去。"""
+    monkeypatch.setenv("FAKE_ASR_TOUCH_STDIN", "1")
+    monkeypatch.setattr(config, "CROSS_MODELS", ["qwen3"])
+    _, used, _, _ = workers.run()
+    assert used == ["qwen3"] and "stdin read b''" in workers.model_log()      # stdin 是 NUL：馬上讀到結尾
+    _, used, _, _ = workers.run()                                               # 工作照樣從管線送得進去
+    assert used == ["qwen3"]
+
+
+def test_a_stuck_load_dumps_where_every_thread_is(workers, monkeypatch, capsys):
+    monkeypatch.setenv("ASR_WORKER_HEARTBEAT_SEC", "0.1")
+    monkeypatch.setenv("FAKE_ASR_LOAD_DELAY", "1.0")
+    monkeypatch.setattr(config, "CROSS_MODELS", ["qwen3"])
+    workers.run()
+    out = capsys.readouterr().out                                               # 非協定的輸出寫進 log 檔（測試裡是 stdout）
+    assert "most recent call first" in out and "from_pretrained" in out
+
+
 def test_a_missing_model_does_not_stop_the_others(workers, monkeypatch):
     monkeypatch.setenv("FAKE_ASR_MISSING", "parakeet")
     hyps, used, logs, _ = workers.run()

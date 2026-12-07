@@ -35,6 +35,7 @@ import queue
 import re
 import subprocess
 import sys
+import faulthandler
 import threading
 import time
 import traceback
@@ -71,6 +72,30 @@ def local_path(path: str) -> str:
     return f"/mnt/{path[0].lower()}/" + path[3:].replace("\\", "/")
 
 
+def take_job_pipe():
+    """
+    把「主程式送工作進來的管線」（stdin）留給自己讀，程序自己的 stdin 改指向 NUL。
+
+    為什麼：Windows 上，一個執行緒在等管線的輸入時，別的執行緒對同一個管線做「查詢檔案類型」之類的動作會一直等到
+    有輸入為止。載入某些套件（例如 qwen-asr 用到的 nagisa／DyNet、librosa）時，它們的 DLL 自帶的 C 執行環境
+    一初始化就會去查 stdin——工作已經送進來了、不會再有下一行，於是整個載入永遠停住，什麼訊息都沒有。
+    讀工作改用一個私有的複本（不會被子程序繼承），stdin 換成 NUL 之後，就沒有人會去碰那條正在等的管線。
+    """
+    reader = open(os.dup(sys.stdin.fileno()), "r", encoding="utf-8", errors="replace")
+    try:
+        nul = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(nul, 0)
+        os.close(nul)
+        sys.stdin = open(os.devnull, "r")
+        if os.name == "nt":
+            import ctypes
+            import msvcrt
+            ctypes.windll.kernel32.SetStdHandle(-10, msvcrt.get_osfhandle(0))   # STD_INPUT_HANDLE
+    except Exception:
+        pass   # 換不掉也照常工作（只是少了這層保護）
+    return reader
+
+
 def _resolve_device(device: str) -> str:
     import torch
     if device == "auto":
@@ -100,9 +125,13 @@ class _Backend:
                 emit("LOG", f"還在載入 {self.label}…（已經 {int(time.time() - started)} 秒，目前：{self._stage}）")
 
         threading.Thread(target=heartbeat, daemon=True).start()
+        # 載入超過 LOAD_HEARTBEAT_SEC × 4 秒還沒好：把每個執行緒正在執行哪一行印出來（寫進 whisper_app.log），
+        # 真的卡住時才查得到原因。不需要 Python 能繼續執行也印得出來
+        faulthandler.dump_traceback_later(LOAD_HEARTBEAT_SEC * 4, repeat=True)
         try:
             self._load(model_name)
         finally:
+            faulthandler.cancel_dump_traceback_later()
             done.set()
         self._parked = False
         emit("LOG", f"{self.label} 模型載入完成（{int(time.time() - started)} 秒）")
@@ -330,8 +359,10 @@ def serve(idle_sec: float) -> None:
     lines: queue.Queue = queue.Queue()
     busy = threading.Event()
 
+    jobs_in = take_job_pipe()
+
     def read_stdin() -> None:
-        for line in sys.stdin:
+        for line in jobs_in:
             lines.put(line)
         # stdin 被關掉了：主程式不需要我了（取消、關閉視窗）。正在做的工作也不用做完：
         # 在 WSL 裡跑時，主程式停掉的是 wsl.exe，Linux 這邊的程序要靠這裡自己結束，不然會一直佔著 GPU
