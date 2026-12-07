@@ -186,8 +186,8 @@ CROSS_BACKENDS = {
         # Haas 不支援 Windows：wsl=True 時用 WSL2 裡的 Linux 跑，python 填 WSL 裡的 Python 路徑
         # （照 README 的步驟裝，就是下面這個預設值；~ 代表 WSL 裡的家目錄）。在 Linux 上執行這個程式時 wsl 會被忽略。
         wsl=True,
-        wsl_distro="",                     # 空字串 = WSL 的預設發行版；裝在別的發行版時填名稱（例如 "Ubuntu-24.04"，wsl -l -v 看得到）
-        wsl_user="",                       # 空字串 = 那個發行版的預設使用者；預設是 root 但 Haas 裝在你的帳號下時，填你的 Linux 帳號名稱
+        wsl_distro="Ubuntu-24.04",         # 空字串 = WSL 的預設發行版；裝在別的發行版時填名稱（例如 "Ubuntu-24.04"，wsl -l -v 看得到）
+        wsl_user="khaos",                  # 空字串 = 那個發行版的預設使用者；預設是 root 但 Haas 裝在你的帳號下時，填你的 Linux 帳號名稱
         python="~/Haas-ASR/.venv/bin/python",
         use_hotwords=True,                 # 勾選的 hotwords 加進 Haas 的自訂詞彙（讀音在 HOTWORD_READINGS）
         batch_size=16,

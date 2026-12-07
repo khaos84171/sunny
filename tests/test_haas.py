@@ -110,6 +110,9 @@ def test_on_windows_haas_is_started_inside_wsl(monkeypatch):
     monkeypatch.setattr(cross_asr, "_is_windows", lambda: True)
     monkeypatch.setattr(config, "ASR_WORKER", "D:\\桌面\\whisper\\tool\\asr_worker.py")
     monkeypatch.setattr(config, "CROSS_KEEP_ALIVE_SEC", 120)
+    backends = {k: dict(v) for k, v in config.CROSS_BACKENDS.items()}
+    backends["haas"].update(wsl_distro="", wsl_user="")                     # 預設的發行版與使用者
+    monkeypatch.setattr(config, "CROSS_BACKENDS", backends)
     assert cross_asr.worker_command("haas") == [
         "wsl.exe", "--", "bash", "-lc",
         "exec env PYTHONIOENCODING=utf-8 PYTHONUTF8=1 PYTHONUNBUFFERED=1 "
